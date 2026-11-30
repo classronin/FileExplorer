@@ -1,0 +1,383 @@
+#pragma once
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#ifndef UNICODE
+#define UNICODE
+#endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
+
+#include <windows.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <shlwapi.h>
+#include <shobjidl.h>
+#include <commctrl.h>
+#include <commoncontrols.h>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "comctl32.lib")
+#pragma comment(lib, "imm32.lib")
+#pragma comment(lib, "msimg32.lib")
+#pragma comment(lib, "uuid.lib")
+#pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
+
+constexpr wchar_t kMainClass[] = L"FileExplorerMainWindow";
+constexpr wchar_t kAppDataDir[] = L"FileExplorer.data";
+// 窗口标题固定成一个常量：以前每次导航都 SetWindowTextW(路径)，
+// 会牵动系统重画标题栏/任务栏按钮文字，纯属白费 CPU。路径由地址栏显示。
+constexpr wchar_t kAppTitle[] = L"FileExplorer";
+// "驱动器"是自制的虚拟目录，不落在真实文件系统上。
+// 用 :: 开头，任何真实路径都不可能长这样，判断代价是零。
+constexpr wchar_t kDrivesPath[] = L"::drives";
+constexpr wchar_t kDrivesLabel[] = L"驱动器";
+inline bool IsDrivesPath(const std::wstring& path) { return path == kDrivesPath; }
+
+constexpr UINT kMsgScan = WM_APP + 1;
+constexpr UINT kMsgThumb = WM_APP + 2;
+constexpr UINT kMsgShell = WM_APP + 3;
+constexpr UINT kMsgSearch = WM_APP + 4;
+constexpr UINT kMsgDirChange = WM_APP + 5;
+constexpr UINT kMsgDimension = WM_APP + 6;
+constexpr UINT kMsgFolderSize = WM_APP + 7;
+constexpr UINT kMsgArchive = WM_APP + 8;
+
+constexpr UINT_PTR kTimerCaret = 1;
+constexpr UINT_PTR kTimerWatch = 2;
+constexpr UINT_PTR kTimerSearch = 3;
+constexpr UINT_PTR kTimerMarquee = 4;
+constexpr UINT_PTR kTimerDirChange = 5;
+constexpr UINT_PTR kTimerResize = 6;
+constexpr UINT_PTR kTimerTip = 7;
+
+constexpr COLORREF kBrandOrange = RGB(242, 126, 38);
+
+enum ViewMode
+{
+	ViewLargeIcon = 0,
+	ViewMediumIcon = 1,
+	ViewList = 2,
+	ViewDetails = 3,
+	ViewExtraLarge = 4,
+};
+
+enum DetailsColumn
+{
+	DetailsName = 0,
+	DetailsSize = 1,
+	DetailsDate = 2,
+	DetailsResolution = 3,
+	DetailsDuration = 4,
+	DetailsColumnCount = 5,
+};
+
+enum FocusTarget
+{
+	FocusNone = 0,
+	FocusAddress = 1,
+	FocusSearch = 2,
+	FocusInline = 3,
+};
+
+enum Command
+{
+	CmdViewLarge = 1001,
+	CmdViewMedium,
+	CmdViewList,
+	CmdViewDetails,
+	CmdViewExtraLarge,
+	CmdRefresh,
+	CmdThemeLight,
+	CmdThemeDark,
+	CmdFontNext,
+	CmdFontPrev,
+	CmdPtInc,
+	CmdPtDec,
+	CmdAuthor,
+	CmdOpen,
+	CmdCopy,
+	CmdCut,
+	CmdPaste,
+	CmdDelete,
+	CmdRename,
+	CmdNewFolder,
+	CmdProperties,
+	CmdFolderProps,
+	CmdSelectAll,
+	CmdTabNew,
+	CmdTabClose,
+	CmdTabLock,
+	CmdTabLockPath,
+	CmdTabAddCurrent,
+	CmdUndo,
+	CmdRedo,
+	CmdColSize,
+	CmdColDate,
+	CmdColResolution,
+	CmdColDuration,
+	// 右键"打开新标签"：目录原样开新标签，文件开它所在目录的新标签。
+	CmdOpenNewTab,
+	// 右键"在资源管理器中打开"：交给系统 explorer.exe，冷门/第三方动作在那里做。
+	CmdOpenInExplorer,
+	// 右键"打开方式"：展开自建的按扩展名关联列表。
+	CmdOpenWith,
+	// 右键 7-Zip 三条：打开压缩包 / 解压到 "xxx\" / 添加到压缩包…
+	CmdArchiveOpen,
+	CmdArchiveExtract,
+	CmdArchiveAdd,
+};
+
+struct Entry
+{
+	std::wstring name;
+	std::wstring path;
+	std::wstring display;
+	bool isDir = false;
+	// mklink 出来的联接点/符号链接（只认这两种 reparse tag，不含 OneDrive 占位符）：
+	// 图标要带左下角箭头，所以不能和普通目录共用同一个 <dir> 图标键。
+	bool link = false;
+	uint64_t size = 0;
+	FILETIME mtime{};
+	int imageW = -1;
+	int imageH = -1;
+	int durationSec = -1;   // 视频时长（秒），-1 = 未知/未取
+	// 只在"驱动器"视图里有意义：容量与可用空间，0 = 未知。
+	uint64_t totalBytes = 0;
+	uint64_t freeBytes = 0;
+	int icon = 0;
+	int iconLarge = 0;
+};
+
+struct Tab
+{
+	std::wstring path;
+	std::wstring name;
+	bool locked = false;      // 锁定标签：禁止关闭
+	bool lockPath = false;    // 锁定路径：禁止前进/后退/上移/双击进入文件夹
+	int view = ViewDetails;
+	std::vector<std::wstring> back;
+	std::vector<std::wstring> forward;
+};
+
+// 我们自己维护的"打开方式"：按扩展名记，用户自己挑的应用，不碰系统关联。
+struct OpenWithApp
+{
+	std::wstring ext;            // ".png"（小写）
+	std::wstring name;           // 菜单里显示的名字
+	std::wstring exe;            // 可执行文件全路径
+	std::wstring args = L"%1";   // 参数模板，%1 = 文件全路径（带引号替换）
+};
+
+struct Thumb{
+	std::wstring path;
+	int size = 0;
+	uint64_t stamp = 0;   // 文件大小 ^ 修改时间；目录内容变化后旧缩略图自动作废
+	HBITMAP bitmap = nullptr;
+	int contentX = 0;
+	int contentY = 0;
+	int contentW = 0;
+	int contentH = 0;
+	// 这张是"抽不出缩略图时退回的文件图标"，不是真预览：显示时不能放大。
+	bool iconFallback = false;
+};
+
+struct App
+{
+	HINSTANCE instance = nullptr;
+	HWND hwnd = nullptr;
+	HICON iconLarge = nullptr;
+	HICON iconSmall = nullptr;
+	HBITMAP qr = nullptr;
+	int dpi = 96;
+
+	HFONT fontUi = nullptr;
+	HFONT fontBold = nullptr;
+	HFONT fontTitle = nullptr;
+
+	bool dark = false;
+	int themeMode = 2;
+	std::wstring face = L"微软雅黑";
+	int pt = 10;
+	int view = ViewList;
+	// 用户手动定的基础视图；自动判定只改 g.view，不动这个，
+	// 否则在图片目录里自动切成大图标后，下次启动的默认视图也会变成大图标。
+	int viewDefault = ViewList;
+	// 用户是否手动选过视图：没选过就忽略配置里的 view，按默认值走，
+	// 免得旧版本存下的默认值把新默认值顶掉。
+	bool viewExplicit = false;
+	int cacheLimitMB = 0;
+	// 按内容自动切视图：图像、视频各一套开关和目标视图（大图标 / 超大图标），
+	// 手动改过的目录优先用手动值。
+	bool autoImageView = true;
+	int autoImageViewMode = ViewLargeIcon;
+	bool autoVideoView = true;
+	// 两组都默认大图标：256 每张多解 7 倍像素，一屏十几张时滚动开销明显；
+	// 想看更大的在设置里单独给那组选超大图标。
+	int autoVideoViewMode = ViewLargeIcon;
+	// 进入目录后等扫描结果回来再判定；空 = 不待判定。
+	std::wstring pendingAutoViewPath;
+	int detailsNameW = 240;
+	int detailsSizeW = 90;
+	int detailsDateW = 150;
+	int detailsResW = 120;
+	int detailsDurationW = 90;
+	bool detailsShowSize = true;
+	bool detailsShowDate = true;
+	bool detailsShowRes = false;
+	bool detailsShowDuration = false;
+	int detailsOrder[4] = { DetailsSize, DetailsDate, DetailsResolution, DetailsDuration };
+	int detailsResizeColumn = -1;
+	int detailsResizeStartX = 0;
+	int detailsResizeStartW = 0;
+	int detailsDragColumn = -1;
+	int detailsDragStartX = 0;
+	int detailsDropSlot = -1;
+	int detailsPressColumn = -1;
+	POINT detailsPressPoint{};
+	// 详细信息排序：列 + 方向（true = 升序），点表头切换。
+	int sortColumn = DetailsName;
+	bool sortAscending = true;
+	// 按下表头时先排序；真开始拖动换列就回滚到这一份状态。
+	int sortBeforeColumn = DetailsName;
+	bool sortBeforeAscending = true;
+	bool detailsReordering = false;
+	int iconLabelRows = 0;
+	bool iconLabelRowsValid = false;
+	std::vector<int> iconRowHeights;
+	std::vector<int> iconRowTops;
+
+	std::vector<Tab> tabs;
+	int tab = -1;
+	std::wstring path;
+	std::wstring selectAfterScan;
+
+	std::vector<Entry> entries;
+	std::vector<Entry> directoryEntries;
+	std::vector<int> visible;
+	std::vector<char> sel;
+	int lead = -1;
+	int anchor = -1;
+
+	uint64_t searchGeneration = 0;
+	// 当前列表是搜索结果的快照：条目来自全盘搜索，名称不再是"目录里的名字"，
+	// 行样式改成 名称在上、所在路径在下。任何一次目录加载都会清掉它。
+	bool searchResults = false;
+
+	int scrollY = 0;
+	int scrollX = 0;
+	int scrollbarGrab = 0;
+	int scrollbarOffset = 0;
+	int hScrollbarGrab = 0;
+	int hScrollbarOffset = 0;
+	bool listLayoutValid = false;
+	std::vector<int> listColumnWidths;
+	std::vector<int> listColumnLefts;
+	int listRows = 1;
+	int listContentW = 0;
+	bool listHasHScroll = false;
+
+	std::vector<Thumb> thumbs;
+	// "打开方式"表：配置里的 [openwith] 段，读写见 platform/settings.cpp。
+	std::vector<OpenWithApp> openWith;
+
+	std::wstring filter;
+	int filterCaret = 0;
+	int filterAnchor = 0;
+	std::wstring address;
+	int addressCaret = 0;
+	int addressAnchor = 0;
+	std::wstring composition;
+	int focus = FocusNone;
+	bool caretOn = true;
+	bool editDragging = false;
+
+	bool inlineOpen = false;
+	bool inlineNewFolder = false;
+	std::wstring inlineText;
+	int inlineCaret = 0;
+	int inlineAnchor = 0;
+	int inlineTarget = -1;
+	int inlineAnchorX = 0;
+	std::wstring newFolderPath;
+	RECT inlineRect{};
+
+	int hoverTitle = -1;
+	int hoverMenu = -1;
+	int hoverToolbar = -1;
+	int hoverAddressPart = -1;
+	int hoverTab = -1;
+	int hoverTabClose = -1;
+	int sidebarScroll = 0;
+	int sidebarWidth = 190;      // 侧栏宽度（逻辑像素），分隔线可拖动
+	bool sidebarDrag = false;
+	bool hoverSplitter = false;
+	int hoverItem = -1;
+	bool hoverScrollbar = false;
+	bool hoverHScrollbar = false;
+	bool trackingMouse = false;
+
+	int dragTab = -1;
+	bool dragTabActive = false;
+	int dropSlot = -1;
+	POINT dragPoint{};
+	int pressTab = -1;
+	POINT pressPoint{};
+	int dragItem = -1;
+	POINT dragItemPoint{};
+	bool fileDragging = false;
+	bool dropHandled = false;
+	int dropItem = -1;
+	int dropTab = -1;
+
+	bool marqueeActive = false;
+	POINT marqueeStart{};
+	POINT marqueePoint{};
+	RECT marqueeRect{};
+	std::vector<char> marqueeBase;
+	bool marqueeAdd = false;
+	int marqueeScrollX = 0;
+	int marqueeScrollY = 0;
+
+	std::vector<std::wstring> clip;
+	bool cut = false;
+	int clipVersion = 0;   // clip/cut 每次变化递增，供绘制侧缓存剪切集合
+
+	std::wstring status;
+	bool statusError = false;
+	uint64_t statusAt = 0;
+
+	uint64_t generation = 0;
+	bool scanning = false;
+
+	COLORREF cBg = 0;
+	COLORREF cSurface = 0;
+	COLORREF cChrome = 0;
+	COLORREF cHover = 0;
+	COLORREF cBorder = 0;
+	COLORREF cText = 0;
+	COLORREF cDim = 0;
+	COLORREF cAccent = 0;
+	COLORREF cDanger = 0;
+	COLORREF cSelect = 0;
+	COLORREF cEditSelect = 0;
+	COLORREF cEditSelectText = 0;
+
+	RECT restoreRect{};
+	bool maximized = false;
+	bool windowReady = false;
+	// 上一次绘制时的客户区尺寸；尺寸变了必须整窗重画，否则复用的后台位图会留旧画面。
+	int lastPaintWidth = -1;
+	int lastPaintHeight = -1;
+};
+
+extern App g;

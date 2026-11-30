@@ -1,0 +1,212 @@
+#include "platform/platform.h"
+#include "core/model.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
+
+std::wstring ExeDirectory()
+{
+	wchar_t buffer[MAX_PATH * 4] = {};
+	DWORD length = GetModuleFileNameW(nullptr, buffer, (DWORD)(sizeof(buffer) / sizeof(buffer[0])));
+	if (!length) return L".";
+	std::wstring full(buffer, length);
+	size_t slash = full.find_last_of(L'\\');
+	return slash == std::wstring::npos ? full : full.substr(0, slash);
+}
+
+std::wstring DataDirectory() { return ExeDirectory() + L"\\" + kAppDataDir; }
+std::wstring ConfigPath() { return DataDirectory() + L"\\config.ini"; }
+std::wstring SessionPath() { return DataDirectory() + L"\\session.ini"; }
+std::wstring CacheDirectory() { return DataDirectory() + L"\\cache"; }
+
+bool EnsureDataDirectories()
+{
+	std::wstring data = DataDirectory();
+	CreateDirectoryW(data.c_str(), nullptr);
+	CreateDirectoryW(CacheDirectory().c_str(), nullptr);
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+//  File text helpers (UTF-16 with BOM, UTF-8 fallback)
+// ---------------------------------------------------------------------------
+
+bool ReadTextFile(const std::wstring& path, std::wstring& out)
+{
+	out.clear();
+	HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+		nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file == INVALID_HANDLE_VALUE) return false;
+
+	LARGE_INTEGER size{};
+	if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 || size.QuadPart > 8 * 1024 * 1024)
+	{
+		CloseHandle(file);
+		return false;
+	}
+
+	std::vector<char> bytes((size_t)size.QuadPart);
+	DWORD got = 0;
+	ReadFile(file, bytes.data(), (DWORD)bytes.size(), &got, nullptr);
+	CloseHandle(file);
+	bytes.resize(got);
+	if (bytes.size() >= 2 && (unsigned char)bytes[0] == 0xFF && (unsigned char)bytes[1] == 0xFE)
+	{
+		out.assign((const wchar_t*)(bytes.data() + 2), (bytes.size() - 2) / sizeof(wchar_t));
+		return true;
+	}
+	if (bytes.size() >= 3 && (unsigned char)bytes[0] == 0xEF && (unsigned char)bytes[1] == 0xBB && (unsigned char)bytes[2] == 0xBF)
+	{
+		int count = MultiByteToWideChar(CP_UTF8, 0, bytes.data() + 3, (int)bytes.size() - 3, nullptr, 0);
+		out.resize(count);
+		if (count) MultiByteToWideChar(CP_UTF8, 0, bytes.data() + 3, (int)bytes.size() - 3, &out[0], count);
+		return true;
+	}
+	int count = MultiByteToWideChar(CP_UTF8, 0, bytes.data(), (int)bytes.size(), nullptr, 0);
+	out.resize(count);
+	if (count) MultiByteToWideChar(CP_UTF8, 0, bytes.data(), (int)bytes.size(), &out[0], count);
+	return true;
+}
+
+bool WriteTextFile(const std::wstring& path, const std::wstring& text)
+{
+	// 先写临时文件并刷盘，再原子替换，断电/崩溃只丢本次改动，不会毁掉旧配置。
+	std::wstring temp = path + L".tmp";
+	HANDLE file = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+		FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file == INVALID_HANDLE_VALUE) return false;
+
+	const unsigned char bom[2] = { 0xFF, 0xFE };
+	DWORD written = 0;
+	WriteFile(file, bom, 2, &written, nullptr);
+	if (!text.empty())
+		WriteFile(file, text.data(), (DWORD)(text.size() * sizeof(wchar_t)), &written, nullptr);
+	FlushFileBuffers(file);
+	CloseHandle(file);
+
+	if (ReplaceFileW(path.c_str(), temp.c_str(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS,
+		nullptr, nullptr))
+		return true;
+	if (MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+		return true;
+	DeleteFileW(temp.c_str());
+	return false;
+}
+
+// ---------------------------------------------------------------------------
+//  Deferred writes (background flush on close)
+// ---------------------------------------------------------------------------
+
+namespace
+{
+struct PendingWrite
+{
+	std::wstring path;
+	std::wstring text;
+};
+
+std::mutex gWriteMutex;
+std::condition_variable gWriteCv;
+std::deque<PendingWrite> gWriteQueue;
+bool gWriterStarted = false;
+bool gWriterStop = false;
+int gWritesInFlight = 0;
+
+void WriterLoop()
+{
+	for (;;)
+	{
+		PendingWrite job;
+		{
+			std::unique_lock<std::mutex> lock(gWriteMutex);
+			gWriteCv.wait(lock, [] { return gWriterStop || !gWriteQueue.empty(); });
+			if (gWriteQueue.empty() && gWriterStop) return;
+			job = std::move(gWriteQueue.front());
+			gWriteQueue.pop_front();
+		}
+		WriteTextFile(job.path, job.text);
+		{
+			std::lock_guard<std::mutex> lock(gWriteMutex);
+			--gWritesInFlight;
+		}
+		gWriteCv.notify_all();
+	}
+}
+}
+
+void WriteTextFileAsync(const std::wstring& path, const std::wstring& text)
+{
+	std::lock_guard<std::mutex> lock(gWriteMutex);
+	if (gWriterStop)
+	{
+		WriteTextFile(path, text);
+		return;
+	}
+	if (!gWriterStarted)
+	{
+		std::thread(WriterLoop).detach();
+		gWriterStarted = true;
+	}
+	// 同一个文件还排在队里没写：直接换掉它的内容。
+	// 每次改设置都排队会造成"点十次就写十次"，这里天然合并成一次。
+	for (PendingWrite& pending : gWriteQueue)
+	{
+		if (_wcsicmp(pending.path.c_str(), path.c_str()) == 0)
+		{
+			pending.text = text;
+			return;
+		}
+	}
+	gWriteQueue.push_back(PendingWrite{ path, text });
+	++gWritesInFlight;
+	gWriteCv.notify_all();
+}
+
+void FlushTextWrites()
+{
+	std::unique_lock<std::mutex> lock(gWriteMutex);
+	if (!gWriterStarted) return;
+	gWriteCv.wait(lock, [] { return gWritesInFlight == 0 && gWriteQueue.empty(); });
+	gWriterStop = true;
+	lock.unlock();
+	gWriteCv.notify_all();
+}
+
+std::wstring IniValue(const std::wstring& text, const std::wstring& section,
+	const std::wstring& key, const std::wstring& fallback)
+{
+	// 按区段查找：同名键只在本区段内生效，避免 [window]/[ui] 互相串值。
+	bool inside = section.empty();
+	size_t pos = 0;
+	while (pos < text.size())
+	{
+		size_t end = text.find(L'\n', pos);
+		if (end == std::wstring::npos) end = text.size();
+		std::wstring line = text.substr(pos, end - pos);
+		if (!line.empty() && line.back() == L'\r') line.pop_back();
+		pos = end + 1;
+
+		if (!line.empty() && line.front() == L'[')
+		{
+			size_t close = line.find(L']');
+			std::wstring name = close == std::wstring::npos ? line : line.substr(0, close + 1);
+			inside = section.empty() || name == L"[" + section + L"]";
+			continue;
+		}
+		if (!inside) continue;
+		if (line.size() > key.size() && line.compare(0, key.size(), key) == 0 && line[key.size()] == L'=')
+			return line.substr(key.size() + 1);
+	}
+	return fallback;
+}
+
+// ---------------------------------------------------------------------------
+//  Config and window placement
+// ---------------------------------------------------------------------------
+

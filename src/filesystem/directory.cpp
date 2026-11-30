@@ -1,0 +1,436 @@
+#include "filesystem/filesystem.h"
+#include "core/model.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cwchar>
+#include <map>
+
+#include <propkey.h>
+#include <propvarutil.h>
+#include <shobjidl.h>
+#include <wincodec.h>
+#include <winioctl.h>
+
+// 这个 reparse point 到底是"链接"（junction / symlink，资源管理器会画左下角箭头），
+// 还是 OneDrive 占位符 / 去重 / AppExecLink 之类（不画箭头）。
+// 只有带 FILE_ATTRIBUTE_REPARSE_POINT 的条目才会走到这里，开销可忽略。
+static bool IsLinkReparse(const std::wstring& path)
+{
+	HANDLE handle = CreateFileW(path.c_str(), 0,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+		FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+	if (handle == INVALID_HANDLE_VALUE) return false;
+
+	bool link = false;
+	// REPARSE_DATA_BUFFER 的第一个字段就是 tag，只取那 4 个字节，不碰后面的结构布局。
+	char buffer[1024] = {};
+	DWORD bytes = 0;
+	if (DeviceIoControl(handle, FSCTL_GET_REPARSE_POINT, nullptr, 0,
+		buffer, sizeof(buffer), &bytes, nullptr) && bytes >= sizeof(DWORD))
+	{
+		DWORD tag = 0;
+		memcpy(&tag, buffer, sizeof(tag));
+		link = (tag == IO_REPARSE_TAG_MOUNT_POINT || tag == IO_REPARSE_TAG_SYMLINK);
+	}
+	CloseHandle(handle);
+	return link;
+}
+
+std::wstring Trim(const std::wstring& value)
+{
+	size_t first = 0;
+	size_t last = value.size();
+	while (first < last && (value[first] == L' ' || value[first] == L'\t' || value[first] == L'\r' || value[first] == L'\n'))
+		++first;
+	while (last > first && (value[last - 1] == L' ' || value[last - 1] == L'\t' || value[last - 1] == L'\r' || value[last - 1] == L'\n'))
+		--last;
+	return value.substr(first, last - first);
+}
+
+bool PathExists(const std::wstring& path)
+{
+	if (path.empty()) return false;
+	return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+bool IsDirectory(const std::wstring& path)
+{
+	if (path.empty()) return false;
+	DWORD attributes = GetFileAttributesW(path.c_str());
+	return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+std::wstring JoinPath(const std::wstring& dir, const std::wstring& name)
+{
+	if (dir.empty()) return name;
+	std::wstring result = dir;
+	if (result.back() != L'\\' && result.back() != L'/') result.push_back(L'\\');
+	result += name;
+	return result;
+}
+
+std::wstring NormalizeDir(const std::wstring& input)
+{
+	std::wstring value = Trim(input);
+	if (value.size() >= 2 && value.front() == L'"' && value.back() == L'"')
+		value = Trim(value.substr(1, value.size() - 2));
+	if (value.empty()) return std::wstring();
+
+	wchar_t expanded[4096] = {};
+	DWORD expandedLength = ExpandEnvironmentStringsW(value.c_str(), expanded, 4096);
+	if (expandedLength > 0 && expandedLength < 4096) value = expanded;
+
+	if (value.size() == 2 && value[1] == L':') value += L'\\';
+
+	std::wstring candidate = value;
+	if (PathIsRelativeW(candidate.c_str()))
+	{
+		if (g.path.empty()) return std::wstring();
+		candidate = JoinPath(g.path, value);
+	}
+
+	wchar_t full[32767] = {};
+	DWORD length = GetFullPathNameW(candidate.c_str(), 32767, full, nullptr);
+	if (!length || length >= 32767) return std::wstring();
+	std::wstring result(full, length);
+
+	while (result.size() > 3 && (result.back() == L'\\' || result.back() == L'/')) result.pop_back();
+	for (wchar_t& ch : result)
+	{
+		if (ch == L'/') ch = L'\\';
+	}
+	if (result.size() == 2 && result[1] == L':') result += L'\\';
+
+	if (!IsDirectory(result)) return std::wstring();
+	return result;
+}
+
+std::wstring ParentOf(const std::wstring& path)
+{
+	std::wstring value = path;
+	while (value.size() > 3 && (value.back() == L'\\' || value.back() == L'/')) value.pop_back();
+	if (value.size() <= 3) return value;
+
+	size_t slash = value.find_last_of(L'\\');
+	if (slash == std::wstring::npos) return value;
+	std::wstring parent = value.substr(0, slash);
+	if (parent.size() == 2 && parent[1] == L':') parent += L'\\';
+	if (parent.empty()) return value;
+	return parent;
+}
+
+std::wstring LeafLabel(const std::wstring& path)
+{
+	std::wstring value = path;
+	while (value.size() > 3 && (value.back() == L'\\' || value.back() == L'/')) value.pop_back();
+	if (value.size() <= 3) return value;
+	size_t slash = value.find_last_of(L'\\');
+	if (slash == std::wstring::npos) return value;
+	return value.substr(slash + 1);
+}
+
+std::wstring FormatSize(uint64_t size)
+{
+	wchar_t buffer[64] = {};
+	if (size < 1024)
+	{
+		swprintf_s(buffer, L"%llu B", (unsigned long long)size);
+		return buffer;
+	}
+	double value = (double)size / 1024.0;
+	const wchar_t* unit = L"KB";
+	if (value >= 1024.0) { value /= 1024.0; unit = L"MB"; }
+	if (value >= 1024.0) { value /= 1024.0; unit = L"GB"; }
+	if (value >= 1024.0) { value /= 1024.0; unit = L"TB"; }
+	swprintf_s(buffer, L"%.2f %s", value, unit);
+	return buffer;
+}
+
+std::wstring FormatTime(const FILETIME& ft)
+{
+	FILETIME local{};
+	SYSTEMTIME st{};
+	if (!FileTimeToLocalFileTime(&ft, &local)) return std::wstring();
+	if (!FileTimeToSystemTime(&local, &st)) return std::wstring();
+	wchar_t buffer[64] = {};
+	swprintf_s(buffer, L"%04d/%02d/%02d %02d:%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+	return buffer;
+}
+
+std::wstring ExtensionOf(const std::wstring& name)
+{
+	size_t dot = name.find_last_of(L'.');
+	if (dot == std::wstring::npos || dot == 0) return std::wstring();
+	std::wstring ext = name.substr(dot);
+	for (wchar_t& ch : ext) ch = (wchar_t)towlower(ch);
+	return ext;
+}
+
+bool IsImageFile(const std::wstring& name)
+{
+	static const wchar_t* kExtensions[] = {
+		L".png", L".jpg", L".jpeg", L".bmp", L".gif", L".webp",
+		L".tif", L".tiff", L".ico", L".heic", L".avif", L".jfif"
+	};
+	std::wstring extension = ExtensionOf(name);
+	for (wchar_t& ch : extension) ch = (wchar_t)towlower(ch);
+	for (const wchar_t* candidate : kExtensions)
+	{
+		if (extension == candidate) return true;
+	}
+	return false;
+}
+
+bool IsVideoFile(const std::wstring& name)
+{
+	static const wchar_t* kExtensions[] = {
+		L".mp4", L".m4v", L".mkv", L".avi", L".mov", L".wmv",
+		L".webm", L".flv", L".mpg", L".mpeg", L".ts", L".m2ts"
+	};
+	std::wstring extension = ExtensionOf(name);
+	for (wchar_t& ch : extension) ch = (wchar_t)towlower(ch);
+	for (const wchar_t* candidate : kExtensions)
+	{
+		if (extension == candidate) return true;
+	}
+	return false;
+}
+
+static bool PropertyDimension(IPropertyStore* store, REFPROPERTYKEY key, int& value)
+{
+	PROPVARIANT var;
+	PropVariantInit(&var);
+	bool ok = false;
+	if (SUCCEEDED(store->GetValue(key, &var)))
+	{
+		if (var.vt == VT_UI4 && var.ulVal > 0)
+		{
+			value = (int)var.ulVal;
+			ok = true;
+		}
+		else if (var.vt == VT_UI8 && var.uhVal.QuadPart > 0 && var.uhVal.QuadPart < 100000)
+		{
+			value = (int)var.uhVal.QuadPart;
+			ok = true;
+		}
+		else if (var.vt == VT_I4 && var.lVal > 0)
+		{
+			value = (int)var.lVal;
+			ok = true;
+		}
+	}
+	PropVariantClear(&var);
+	return ok;
+}
+
+bool ImageDimensions(const std::wstring& path, int& width, int& height, int* durationSec)
+{
+	width = 0;
+	height = 0;
+	if (durationSec) *durationSec = -1;
+	if (path.empty()) return false;
+
+	std::wstring name = LeafLabel(path);
+	bool video = IsVideoFile(name);
+	if (!IsImageFile(name) && !video) return false;
+
+	IPropertyStore* store = nullptr;
+	if (SUCCEEDED(SHGetPropertyStoreFromParsingName(path.c_str(), nullptr,
+		GPS_DEFAULT, IID_PPV_ARGS(&store))) && store)
+	{
+		PropertyDimension(store, PKEY_Image_HorizontalSize, width);
+		PropertyDimension(store, PKEY_Image_VerticalSize, height);
+		if (width <= 0 || height <= 0)
+		{
+			width = 0;
+			height = 0;
+			PropertyDimension(store, PKEY_Video_FrameWidth, width);
+			PropertyDimension(store, PKEY_Video_FrameHeight, height);
+		}
+		// 时长只在视频上取：PKEY_Media_Duration 是 100ns 单位的 VT_UI8。
+		if (video && durationSec)
+		{
+			PROPVARIANT var;
+			PropVariantInit(&var);
+			if (SUCCEEDED(store->GetValue(PKEY_Media_Duration, &var)) &&
+				var.vt == VT_UI8 && var.uhVal.QuadPart > 0)
+			{
+				*durationSec = (int)(var.uhVal.QuadPart / 10000000ULL);
+			}
+			PropVariantClear(&var);
+		}
+		store->Release();
+	}
+	if (width > 0 && height > 0) return true;
+	if (!video) return true;
+	if (!IsImageFile(name)) return durationSec ? *durationSec >= 0 : false;
+
+	// 属性处理器缺失时退回 WIC 读取图片头，不完整解码像素。
+	IWICImagingFactory* factory = nullptr;
+	IWICBitmapDecoder* decoder = nullptr;
+	IWICBitmapFrameDecode* frame = nullptr;
+	HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+		IID_PPV_ARGS(&factory));
+	if (SUCCEEDED(hr) && factory)
+	{
+		hr = factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+			WICDecodeMetadataCacheOnDemand, &decoder);
+	}
+	if (SUCCEEDED(hr) && decoder) hr = decoder->GetFrame(0, &frame);
+	UINT w = 0;
+	UINT h = 0;
+	if (SUCCEEDED(hr) && frame) hr = frame->GetSize(&w, &h);
+	if (SUCCEEDED(hr) && w > 0 && h > 0)
+	{
+		width = (int)w;
+		height = (int)h;
+	}
+	if (frame) frame->Release();
+	if (decoder) decoder->Release();
+	if (factory) factory->Release();
+	return width > 0 && height > 0;
+}
+
+std::wstring FormatDuration(int seconds)
+{
+	if (seconds < 0) return std::wstring();
+	int hours = seconds / 3600;
+	int minutes = (seconds % 3600) / 60;
+	int secs = seconds % 60;
+	wchar_t buffer[32] = {};
+	if (hours > 0) swprintf_s(buffer, L"%d:%02d:%02d", hours, minutes, secs);
+	else swprintf_s(buffer, L"%02d:%02d", minutes, secs);
+	return buffer;
+}
+
+bool HasInvalidNameChar(const std::wstring& name)
+{
+	if (name.empty() || name == L"." || name == L"..") return true;
+	const wchar_t* invalid = L"\\/:*?\"<>|";
+	for (wchar_t ch : name)
+	{
+		if (ch < 32) return true;
+		if (wcschr(invalid, ch)) return true;
+	}
+	if (name.back() == L' ' || name.back() == L'.') return true;
+	return false;
+}
+
+std::vector<Entry> ScanDirectory(const std::wstring& path)
+{
+	std::vector<Entry> result;
+	if (path.empty()) return result;
+
+	std::wstring pattern = path;
+	if (pattern.back() != L'\\') pattern.push_back(L'\\');
+	pattern += L"*";
+
+	WIN32_FIND_DATAW data{};
+	HANDLE find = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &data, FindExSearchNameMatch,
+		nullptr, FIND_FIRST_EX_LARGE_FETCH);
+	if (find == INVALID_HANDLE_VALUE)
+	{
+		find = FindFirstFileExW(pattern.c_str(), FindExInfoStandard, &data, FindExSearchNameMatch,
+			nullptr, 0);
+	}
+	if (find == INVALID_HANDLE_VALUE) return result;
+
+	do
+	{
+		if (data.cFileName[0] == L'.' &&
+			(data.cFileName[1] == 0 || (data.cFileName[1] == L'.' && data.cFileName[2] == 0)))
+			continue;
+		if (data.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) continue;
+
+		Entry entry;
+		entry.name = data.cFileName;
+		entry.path = JoinPath(path, entry.name);
+		entry.isDir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+		// reparse point 里只有 junction / symlink 才算"链接"要画箭头；
+		// OneDrive 占位符、去重、AppExecLink 也是 reparse，但资源管理器不给它们画箭头。
+		if (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+			entry.link = IsLinkReparse(entry.path);
+		entry.size = ((uint64_t)data.nFileSizeHigh << 32) | data.nFileSizeLow;
+		entry.mtime = data.ftLastWriteTime;
+		result.push_back(std::move(entry));
+	} while (FindNextFileW(find, &data));
+
+	FindClose(find);
+
+	std::sort(result.begin(), result.end(), [](const Entry& a, const Entry& b)
+	{
+		if (a.isDir != b.isDir) return a.isDir;
+		return StrCmpLogicalW(a.name.c_str(), b.name.c_str()) < 0;
+	});
+	return result;
+}
+
+// ---------------------------------------------------------------------------
+//  驱动器（自制虚拟目录，只用 Win32，不走 Shell 命名空间）
+// ---------------------------------------------------------------------------
+
+static const wchar_t* DriveTypeLabel(UINT type)
+{
+	switch (type)
+	{
+	case DRIVE_FIXED: return L"本地磁盘";
+	case DRIVE_REMOVABLE: return L"可移动磁盘";
+	case DRIVE_REMOTE: return L"网络驱动器";
+	case DRIVE_CDROM: return L"光盘驱动器";
+	case DRIVE_RAMDISK: return L"RAM 磁盘";
+	default: return L"驱动器";
+	}
+}
+
+std::vector<Entry> ScanDrives()
+{
+	std::vector<Entry> result;
+
+	wchar_t roots[512] = {};
+	DWORD length = GetLogicalDriveStringsW(511, roots);
+	if (!length) return result;
+
+	for (const wchar_t* root = roots; *root; root += wcslen(root) + 1)
+	{
+		UINT type = GetDriveTypeW(root);
+		if (type == DRIVE_NO_ROOT_DIR) continue;
+
+		wchar_t letter = root[0];
+		wchar_t volume[MAX_PATH] = {};
+		DWORD serial = 0, maxComponent = 0, flags = 0;
+		wchar_t filesystem[32] = {};
+		GetVolumeInformationW(root, volume, MAX_PATH, &serial, &maxComponent, &flags,
+			filesystem, 32);
+
+		std::wstring label = volume[0] ? volume : DriveTypeLabel(type);
+		wchar_t suffix[8] = { L' ', L'(', letter, L':', L')', 0 };
+		label += suffix;
+
+		Entry entry;
+		entry.name = label;
+		entry.display = label;
+		entry.path = root;
+		entry.isDir = true;
+
+		// 网络驱动器不查容量：断线时 GetDiskFreeSpaceEx 会卡好几秒，
+		// 直接把这一格留成「—」，界面绝不阻塞。
+		if (type != DRIVE_REMOTE)
+		{
+			ULARGE_INTEGER freeBytes{}, totalBytes{}, totalFree{};
+			if (GetDiskFreeSpaceExW(root, &freeBytes, &totalBytes, &totalFree))
+			{
+				entry.totalBytes = totalBytes.QuadPart;
+				entry.freeBytes = freeBytes.QuadPart;
+			}
+		}
+		result.push_back(std::move(entry));
+	}
+	return result;
+}
+
+// ---------------------------------------------------------------------------
+//  Shell icon lists
+// ---------------------------------------------------------------------------
+
+
