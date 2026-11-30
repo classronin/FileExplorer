@@ -350,6 +350,18 @@ void DirCacheInvalidate(const std::wstring& path)
 	sqlite3_finalize(statement);
 }
 
+// 过滤开关一变，所有目录快照里存的都是按旧开关筛过的条目，整体作废。
+// 表上限 2000 行，代价就是下次进目录重扫一次。
+void DirCacheClearAll()
+{
+	std::lock_guard<std::mutex> lock(gDirDbMutex);
+	if (!OpenLocked()) return;
+	sqlite3_stmt* statement = nullptr;
+	if (!PrepareLocked("DELETE FROM DirectorySnapshots;", &statement)) return;
+	sqlite3_step(statement);
+	sqlite3_finalize(statement);
+}
+
 bool DirViewLoad(const std::wstring& path, int& view)
 {
 	if (path.empty()) return false;

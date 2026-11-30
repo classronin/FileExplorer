@@ -14,8 +14,10 @@ static const int kSettingsRowHeight = 42;
 static const int kSettingsHeaderHeight = 48;
 static const int kSettingsSectionHeight = 30;
 static const int kSettingsBaseWidth = 360;
-// 4 个基础行 + 两组「图像 / 视频」（每组 = 小标题 + 一行）
-static const int kSettingsBaseHeight = kSettingsHeaderHeight + kSettingsRowHeight * 4 +
+// 基础行：主题 / 字体 / 字号 / 缓存上限 / 显示隐藏项目 / 隐藏受保护系统文件。
+static const int kSettingsBaseRows = 6;
+// 基础行 + 两组「图像 / 视频」（每组 = 小标题 + 一行）
+static const int kSettingsBaseHeight = kSettingsHeaderHeight + kSettingsRowHeight * kSettingsBaseRows +
 	(kSettingsSectionHeight + kSettingsRowHeight) * 2 + 10;
 
 void OpenSettingsPanel(const RECT&)
@@ -57,10 +59,26 @@ static RECT RowValueRect(int rowIndex)
 	return RECT{ row.right - S(108), row.top, row.right - S(24), row.bottom };
 }
 
+// 开关行（显示隐藏项目 / 隐藏受保护系统文件）右侧的拨动开关盒子。
+static RECT SettingsSwitch(int rowIndex)
+{
+	RECT row = SettingsRowRect(rowIndex);
+	int width = S(38);
+	int height = S(20);
+	int top = row.top + (row.bottom - row.top - height) / 2;
+	return RECT{ row.right - width, top, row.right, top + height };
+}
+
+// 开关行的行号与控件号，动手改顺序时两处一起动。
+static const int kShowHiddenRow = 4;
+static const int kHideSystemRow = 5;
+static const int kShowHiddenControl = 10;
+static const int kHideSystemControl = 11;
+
 // 媒体分组：which 0 = 图像，1 = 视频。
 static int SectionTop(int which)
 {
-	int top = panel.rect.top + S(kSettingsHeaderHeight) + 4 * S(kSettingsRowHeight);
+	int top = panel.rect.top + S(kSettingsHeaderHeight) + kSettingsBaseRows * S(kSettingsRowHeight);
 	return top + which * (S(kSettingsSectionHeight) + S(kSettingsRowHeight));
 }
 
@@ -157,6 +175,21 @@ static void ApplyCacheLimit(int delta)
 	if (g.hwnd) InvalidateAll();
 }
 
+// 两个过滤开关共用一套收尾：存盘、作废全部目录快照、重扫当前目录。
+// 快照里存的是按旧开关筛过的条目，不作废就会拿旧列表顶上。
+// 条目多（超过一屏的好几倍）时保留旧列表，等扫描回来走 MergeScanEntries 合并，
+// 免得清空后白等；小目录瞬间就回来，清空重扫反而更干净。
+static void ToggleHiddenFilter(bool system)
+{
+	if (system) g.hideSystem = !g.hideSystem;
+	else g.showHidden = !g.showHidden;
+	SaveConfig();
+	DirCacheClearAll();
+	const bool keepEntries = (int)g.entries.size() > 500;
+	Refresh(false, keepEntries, keepEntries);
+	if (g.hwnd) InvalidateAll();
+}
+
 // ---------------------------------------------------------------------------
 //  Drawing
 // ---------------------------------------------------------------------------
@@ -221,6 +254,21 @@ void DrawSettings(HDC dc)
 		Text(dc, buffer, cacheValue, g.cText, g.fontUi, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 	}
 
+	// 列表过滤：两个开关都默认关，跟资源管理器那两个勾选框同义。
+	RECT hiddenRow = SettingsRowRect(kShowHiddenRow);
+	Text(dc, L"显示隐藏项目",
+		RECT{ hiddenRow.left, hiddenRow.top, hiddenRow.right - S(50), hiddenRow.bottom },
+		g.cText, g.fontUi, DT_SINGLELINE | DT_VCENTER);
+	DrawSwitch(dc, SettingsSwitch(kShowHiddenRow), g.showHidden,
+		panel.hoverControl == kShowHiddenControl);
+
+	RECT systemRow = SettingsRowRect(kHideSystemRow);
+	Text(dc, L"隐藏受保护系统文件",
+		RECT{ systemRow.left, systemRow.top, systemRow.right - S(50), systemRow.bottom },
+		g.cText, g.fontUi, DT_SINGLELINE | DT_VCENTER);
+	DrawSwitch(dc, SettingsSwitch(kHideSystemRow), g.hideSystem,
+		panel.hoverControl == kHideSystemControl);
+
 	// 图像 / 视频：各自一个开关 + 目标视图，互不影响。
 	for (int which = 0; which < 2; ++which)
 	{
@@ -276,6 +324,10 @@ void SettingsMouseMove(POINT pt)
 		if (PtInRect(&box, pt)) panel.hoverControl = 8;
 		box = RowArrow(3, 1);
 		if (PtInRect(&box, pt)) panel.hoverControl = 9;
+		box = SettingsSwitch(kShowHiddenRow);
+		if (PtInRect(&box, pt)) panel.hoverControl = kShowHiddenControl;
+		box = SettingsSwitch(kHideSystemRow);
+		if (PtInRect(&box, pt)) panel.hoverControl = kHideSystemControl;
 		for (int which = 0; which < 2; ++which)
 		{
 			box = MediaSwitch(which);
@@ -310,6 +362,10 @@ bool SettingsClick(POINT pt)
 	if (PtInRect(&box, pt)) { ApplyCacheLimit(-1); return true; }
 	box = RowArrow(3, 1);
 	if (PtInRect(&box, pt)) { ApplyCacheLimit(1); return true; }
+	box = SettingsSwitch(kShowHiddenRow);
+	if (PtInRect(&box, pt)) { ToggleHiddenFilter(false); return true; }
+	box = SettingsSwitch(kHideSystemRow);
+	if (PtInRect(&box, pt)) { ToggleHiddenFilter(true); return true; }
 	for (int which = 0; which < 2; ++which)
 	{
 		box = MediaSwitch(which);

@@ -109,6 +109,9 @@ void LoadConfig()
 		g.autoImageViewMode = ViewLargeIcon;
 	if (g.autoVideoViewMode != ViewLargeIcon && g.autoVideoViewMode != ViewExtraLarge)
 		g.autoVideoViewMode = ViewLargeIcon;
+	// 两个过滤开关默认关：不给配置就是"不显示隐藏项、不隐藏系统项"。
+	g.showHidden = IniValue(text, L"ui", L"show_hidden", L"0") == L"1";
+	g.hideSystem = IniValue(text, L"ui", L"hide_system", L"0") == L"1";
 	g.sidebarWidth = _wtoi(IniValue(text, L"ui", L"sidebar", L"190").c_str());
 	if (g.sidebarWidth < 120) g.sidebarWidth = 120;
 	if (g.sidebarWidth > 520) g.sidebarWidth = 520;
@@ -212,6 +215,10 @@ static std::wstring BuildConfigText()
 	swprintf_s(line, L"settings_rev=3\r\n");
 	text += line;
 	swprintf_s(line, L"cache_mb=%d\r\n", g.cacheLimitMB);
+	text += line;
+	swprintf_s(line, L"show_hidden=%d\r\n", g.showHidden ? 1 : 0);
+	text += line;
+	swprintf_s(line, L"hide_system=%d\r\n", g.hideSystem ? 1 : 0);
 	text += line;
 	swprintf_s(line, L"sidebar=%d\r\n", g.sidebarWidth);
 	text += line;

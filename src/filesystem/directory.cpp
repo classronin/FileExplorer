@@ -341,7 +341,12 @@ std::vector<Entry> ScanDirectory(const std::wstring& path)
 		if (data.cFileName[0] == L'.' &&
 			(data.cFileName[1] == 0 || (data.cFileName[1] == L'.' && data.cFileName[2] == 0)))
 			continue;
-		if (data.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) continue;
+		// 两级过滤，跟资源管理器那两个勾选框一一对应：
+		//   FILE_ATTRIBUTE_HIDDEN  → 由「显示隐藏项目」控制，默认关 = 不显示；
+		//   FILE_ATTRIBUTE_SYSTEM  → 由「隐藏受保护系统文件」控制，默认关 = 不隐藏。
+		// `.git` 这类目录带的是 HIDDEN，所以开关一开就出来。
+		if ((data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) && !g.showHidden) continue;
+		if ((data.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM) && g.hideSystem) continue;
 
 		Entry entry;
 		entry.name = data.cFileName;

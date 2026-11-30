@@ -112,6 +112,7 @@ void ComputeThumbContent(const std::vector<uint32_t>& pixels, int width, int hei
 bool DirCacheLoad(const std::wstring& path, std::vector<Entry>& entries);
 bool DirCacheStore(const std::wstring& path, const std::vector<Entry>& entries);
 void DirCacheInvalidate(const std::wstring& path);
+void DirCacheClearAll();
 bool DirViewLoad(const std::wstring& path, int& view);
 void DirViewStore(const std::wstring& path, int view);
 void DirCacheClose();

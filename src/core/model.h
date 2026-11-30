@@ -226,6 +226,11 @@ struct App
 	int autoVideoViewMode = ViewLargeIcon;
 	// 进入目录后等扫描结果回来再判定；空 = 不待判定。
 	std::wstring pendingAutoViewPath;
+	// 列表过滤两级，对应用户设置里的两个开关，默认都关：
+	// showHidden 关 = 带 FILE_ATTRIBUTE_HIDDEN 的项不列（`.git` 这类也在其中）；
+	// hideSystem 关 = 带 FILE_ATTRIBUTE_SYSTEM 的项也不隐藏。
+	bool showHidden = false;
+	bool hideSystem = false;
 	int detailsNameW = 240;
 	int detailsSizeW = 90;
 	int detailsDateW = 150;
