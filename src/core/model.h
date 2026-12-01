@@ -158,15 +158,29 @@ struct Entry
 	int iconLarge = 0;
 };
 
+// 一条历史记录：位置 + 当时的搜索词 + 当时选中的条目。
+// 只看路径不够：资源管理器里"在 A 里搜了 xxx，点进结果里的目录，再后退"会回到
+// A 的搜索结果，并且把当初选中/进入的那一项重新选上，而不是干净的 A。
+// 搜索词为空就是普通的目录位置。
+struct HistoryEntry
+{
+	std::wstring path;
+	std::wstring filter;
+	std::wstring select;   // 离开时列表里"当前项"的完整路径，回来时尽量重新选中
+};
+
 struct Tab
 {
 	std::wstring path;
 	std::wstring name;
+	// 该标签自己的搜索词。搜索状态是"每个标签一份"：在搜索里右键打开新标签，
+	// 原来那个标签的结果必须还在，切回来不该变成空目录（第 103 条）。
+	std::wstring filter;
 	bool locked = false;      // 锁定标签：禁止关闭
 	bool lockPath = false;    // 锁定路径：禁止前进/后退/上移/双击进入文件夹
 	int view = ViewDetails;
-	std::vector<std::wstring> back;
-	std::vector<std::wstring> forward;
+	std::vector<HistoryEntry> back;
+	std::vector<HistoryEntry> forward;
 };
 
 // 我们自己维护的"打开方式"：按扩展名记，用户自己挑的应用，不碰系统关联。
@@ -265,6 +279,11 @@ struct App
 	int tab = -1;
 	std::wstring path;
 	std::wstring selectAfterScan;
+	// 粘贴之后要自动选中"这次新增的条目"。置位后下一次目录扫描回来做差集：
+	// 扫描结果里旧列表没有的条目就是刚粘进来的（重名被改成"文件 (2)"也不会选错）。
+	bool pasteSelectArmed = false;
+	// 粘贴目标路径（仅覆盖粘贴时用得上：路径没变，扫描里不算"新增"，但用户要看到它被选中）。
+	std::vector<std::wstring> pasteSelectPaths;
 
 	std::vector<Entry> entries;
 	std::vector<Entry> directoryEntries;
@@ -298,9 +317,17 @@ struct App
 	std::wstring filter;
 	int filterCaret = 0;
 	int filterAnchor = 0;
+	// 最近一次入栈/导航时的搜索词。搜索开始与结束各算一次位置变化（进历史），
+	// 靠它判断"这次变化是从有词到没词，还是反过来"。
+	std::wstring historyFilter;
 	std::wstring address;
 	int addressCaret = 0;
 	int addressAnchor = 0;
+	// 地址栏编辑态的水平滚动量（像素）。只在插入符被拖出可视区时改变，
+	// 与 popup_state 里地址下拉的 addressScroll 是两回事。
+	int addressTextScroll = 0;
+	// 上一次算滚动量时插入符的位置；插入符没动就不重算，保证"字不动"。
+	int addressTextScrollCaret = -1;
 	std::wstring composition;
 	int focus = FocusNone;
 	bool caretOn = true;
@@ -319,6 +346,7 @@ struct App
 	int hoverTitle = -1;
 	int hoverMenu = -1;
 	int hoverToolbar = -1;
+	int pressToolbar = -1;       // 工具栏上已按下、等抬手的按钮；抬手时才真正执行
 	int hoverAddressPart = -1;
 	int hoverTab = -1;
 	int hoverTabClose = -1;

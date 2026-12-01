@@ -8,6 +8,8 @@
 
 #include <windows.h>
 #include <cstdio>
+#include <string>
+#include <vector>
 
 // 悬停信息提示。
 // 图片：大小 / 分辨率；视频：大小 / 时长；其它：大小。
@@ -38,6 +40,16 @@ bool gTipPartial = false;
 uint64_t gTipPartialSize = 0;
 RECT gTipRect{};           // 提示框自身的客户区（0 基），用于绘制
 Entry gTipEntry;
+
+// 地址栏提示：悬停地址栏时弹整条长路径（8.3 短名显示下唯一能看到全文的地方）。
+// gTipVisible 用 -2 当“地址栏”这个特殊的悬停目标，-1 仍然是“没有目标”。
+bool gTipAddressMode = false;
+constexpr int kTipAddressVisible = -2;
+
+// 后退/前进按钮提示：显示"下一站"是什么，和资源管理器一样。
+// 这是唯一能把历史栈看出来的地方——栈里有什么，悬停就知道。
+std::wstring gTipChromeText;
+constexpr int kTipChromeVisible = -3;
 
 constexpr wchar_t kTipClass[] = L"FileExplorerHoverTip";
 
@@ -94,6 +106,61 @@ std::wstring DetailLine(const Entry& entry)
 	return std::wstring();
 }
 
+// 提示框的行：条目模式是"大小 / 细节"两行，地址栏模式是整条长路径按 `\` 折行。
+// 路径里没有空格，DrawText 的 DT_WORDBREAK 断不开，只能自己按段切。
+static const int kTipLineMax = 620;
+
+void TipLines(HDC dc, std::vector<std::wstring>& lines, int& width)
+{
+	lines.clear();
+	width = 0;
+	if (!gTipAddressMode)
+	{
+		if (!gTipChromeText.empty())
+		{
+			lines.push_back(gTipChromeText);
+		}
+		else
+		{
+			lines.push_back(SizeLine(gTipEntry));
+			std::wstring second = DetailLine(gTipEntry);
+			if (!second.empty()) lines.push_back(second);
+		}
+	}
+	else
+	{
+		int maxWidth = S(kTipLineMax);
+		const std::wstring& path = g.path;
+		std::wstring current;
+		size_t pos = 0;
+		for (;;)
+		{
+			size_t slash = path.find(L'\\', pos);
+			size_t end = slash == std::wstring::npos ? path.size() : slash + 1;
+			std::wstring piece = path.substr(pos, end - pos);
+			std::wstring candidate = current + piece;
+			if (!current.empty() && MeasureText(candidate, g.fontUi).cx > maxWidth)
+			{
+				lines.push_back(current);
+				current = piece;
+			}
+			else
+			{
+				current = candidate;
+			}
+			if (slash == std::wstring::npos) break;
+			pos = end;
+		}
+		if (!current.empty()) lines.push_back(current);
+		if (lines.empty()) lines.push_back(path);
+	}
+	for (const std::wstring& text : lines)
+	{
+		SIZE size = MeasureText(text, g.fontUi);
+		if (size.cx > width) width = size.cx;
+	}
+}
+
 void EnsureTipBrushes()
 {
 	// 颜色变了就重建（先删旧的，不留句柄）。只在真正要画的时候才做，不占空闲时间。
@@ -121,13 +188,20 @@ void PaintTipContent(HDC dc, const RECT& rect)
 	int pad = TipPad();
 	int lineHeight = TipLineHeight();
 	RECT first{ rect.left + pad, rect.top + S(3), rect.right - pad, rect.top + S(3) + lineHeight };
-	Text(dc, SizeLine(gTipEntry), first, g.cText, g.fontUi, DT_SINGLELINE | DT_LEFT | DT_VCENTER);
 
-	std::wstring second = DetailLine(gTipEntry);
-	if (!second.empty())
+	// 行内容一律从 TipLines 取，绘制和量尺寸共用一份，三种提示模式不会再走岔。
+	std::vector<std::wstring> lines;
+	int width = 0;
+	TipLines(dc, lines, width);
+	// 条目模式第二行（分辨率/时长）用弱色；地址栏和按钮提示是整段话，统一正文色。
+	bool dimSecond = !gTipAddressMode && gTipChromeText.empty();
+	RECT line = first;
+	for (size_t i = 0; i < lines.size(); ++i)
 	{
-		RECT line{ rect.left + pad, first.bottom, rect.right - pad, first.bottom + lineHeight };
-		Text(dc, second, line, g.cDim, g.fontUi, DT_SINGLELINE | DT_LEFT | DT_VCENTER);
+		COLORREF color = (dimSecond && i > 0) ? g.cDim : g.cText;
+		Text(dc, lines[i], line, color, g.fontUi, DT_SINGLELINE | DT_LEFT | DT_VCENTER);
+		line.top = line.bottom;
+		line.bottom = line.top + lineHeight;
 	}
 }
 
@@ -244,18 +318,19 @@ void RenderTip()
 
 	int pad = TipPad();
 	int lineHeight = TipLineHeight();
-	std::wstring first = SizeLine(gTipEntry);
-	std::wstring second = DetailLine(gTipEntry);
-
-	SIZE s1 = MeasureText(first, g.fontUi);
-	int width = s1.cx;
-	if (!second.empty())
+	// 行内容由 TipLines 统一生成，绘制和量尺寸必须用同一份，否则框会跟着字号抖。
+	std::vector<std::wstring> lines;
+	int contentWidth = 0;
+	HDC measure = CreateCompatibleDC(nullptr);
+	if (measure)
 	{
-		SIZE s2 = MeasureText(second, g.fontUi);
-		if (s2.cx > width) width = s2.cx;
+		TipLines(measure, lines, contentWidth);
+		DeleteDC(measure);
 	}
-	width += pad * 2;
-	int height = lineHeight * (second.empty() ? 1 : 2) + S(6);
+	if (lines.empty()) { HideTip(); return; }
+
+	int width = contentWidth + pad * 2;
+	int height = lineHeight * (int)lines.size() + S(6);
 
 	POINT anchor = gTipAnchor;
 	ClientToScreen(g.hwnd, &anchor);
@@ -289,9 +364,65 @@ void RenderTip()
 	UpdateWindow(gTipHwnd);
 }
 
+// 地址栏悬停：编辑态不弹（正在改字），驱动器虚拟目录不弹（没有真路径）。
+static bool PtInside(const RECT& rect, POINT pt)
+{
+	return pt.x >= rect.left && pt.x < rect.right && pt.y >= rect.top && pt.y < rect.bottom;
+}
+
+static bool AddressTipTarget(POINT pt)
+{
+	if (g.focus == FocusAddress) return false;
+	if (g.path.empty() || IsDrivesPath(g.path)) return false;
+	return PtInside(AddressRect(), pt);
+}
+
+// 后退/前进按钮的提示文本："后退：目录名"。栈里压着搜索词就一起带上，
+// 免得用户看到同一个目录名以为那一步是空的。
+static std::wstring ChromeTipText()
+{
+	Tab* tab = CurrentTab();
+	if (!tab) return std::wstring();
+	const std::vector<HistoryEntry>* stack = nullptr;
+	const wchar_t* label = L"";
+	if (g.hoverToolbar == 0) { stack = &tab->back; label = L"后退："; }
+	else if (g.hoverToolbar == 1) { stack = &tab->forward; label = L"前进："; }
+	else return std::wstring();
+	if (!stack || stack->empty()) return std::wstring();
+	// 提示要讲"点下去会去的地方"，所以跳过与当前位置等价的记录，和按钮亮不亮一致。
+	HistoryEntry entry;
+	if (!NextHistoryTarget(*stack, entry)) return std::wstring();
+	std::wstring name = IsDrivesPath(entry.path) ? std::wstring(kDrivesLabel) : LeafLabel(entry.path);
+	if (name.empty()) name = entry.path;
+	if (!entry.filter.empty()) name += L"（搜索：" + entry.filter + L"）";
+	return label + name;
+}
+
 void ShowTip()
 {
-	if (!g.hwnd || gTipVisible < 0) return;
+	if (!g.hwnd) return;
+	if (gTipVisible == kTipAddressVisible)
+	{
+		// 地址栏提示：只讲"整条长路径"，和列表条目无关。
+		if (HoverTipBlocked() || g.path.empty()) { HideTip(); return; }
+		gTipChromeText.clear();
+		gTipAddressMode = true;
+		RenderTip();
+		return;
+	}
+	if (gTipVisible == kTipChromeVisible)
+	{
+		// 后退/前进提示：内容在 ShowTip 这一刻按栈顶算，不缓存。
+		if (HoverTipBlocked()) { HideTip(); return; }
+		gTipAddressMode = false;
+		gTipChromeText = ChromeTipText();
+		if (gTipChromeText.empty()) { HideTip(); return; }
+		RenderTip();
+		return;
+	}
+	gTipAddressMode = false;
+	gTipChromeText.clear();
+	if (gTipVisible < 0) return;
 	// 驱动器视图没有"大小/创建日期"可讲，别弹空提示。
 	if (DrivesView()) { HideTip(); return; }
 	// 有别的动作（菜单/右键列表/设置/拖拽…）就不许出现。
@@ -338,7 +469,11 @@ void HoverTipHover(POINT pt)
 	if (HoverTipBlocked()) return;
 	RECT list = ListRect();
 	bool over = pt.x >= list.left && pt.x < list.right && pt.y >= list.top && pt.y < list.bottom;
-	int vi = over ? ItemAt(pt) : -1;
+	int vi = -1;
+	if (!over && g.hoverToolbar >= 0 && g.hoverToolbar <= 1 && PtInside(ToolbarRect(), pt) && !ChromeTipText().empty())
+		vi = kTipChromeVisible;
+	else if (!over && AddressTipTarget(pt)) vi = kTipAddressVisible;
+	else if (over) vi = ItemAt(pt);
 	if (vi < 0) return;
 	if (gTipShown && vi == gTipVisible) return;
 	if (vi != gTipVisible) HideTip();
@@ -364,7 +499,11 @@ void HoverTipMouseMove(POINT pt)
 	}
 	RECT list = ListRect();
 	bool over = pt.x >= list.left && pt.x < list.right && pt.y >= list.top && pt.y < list.bottom;
-	int vi = over ? ItemAt(pt) : -1;
+	int vi = -1;
+	if (!over && g.hoverToolbar >= 0 && g.hoverToolbar <= 1 && PtInside(ToolbarRect(), pt) && !ChromeTipText().empty())
+		vi = kTipChromeVisible;
+	else if (!over && AddressTipTarget(pt)) vi = kTipAddressVisible;
+	else if (over) vi = ItemAt(pt);
 	if (vi != gTipVisible)
 	{
 		HideTip();
@@ -384,7 +523,9 @@ void HoverTipMouseMove(POINT pt)
 void HoverTipTick()
 {
 	if (!g.hwnd) return;
-	if (gTipVisible < 0 || gTipShown)
+	// 只有 -1 是"没有目标"；-2（地址栏）/-3（后退前进）同样是有效目标，
+	// 之前写成 < 0 会让定时器这条路直接放弃，只能靠 WM_MOUSEHOVER 碰运气。
+	if (gTipVisible == -1 || gTipShown)
 	{
 		StopTipTimer();
 		return;
@@ -409,6 +550,7 @@ void HoverTipTick()
 
 void HoverTipFolderSizeReady(const std::wstring& path, uint64_t size, bool partial)
 {
+	if (gTipAddressMode) return;
 	if (!gTipShown || !gTipEntry.isDir) return;
 	if (_wcsicmp(gTipEntry.path.c_str(), path.c_str()) != 0) return;
 	if (partial)
@@ -428,6 +570,7 @@ void HoverTipFolderSizeReady(const std::wstring& path, uint64_t size, bool parti
 // 分辨率/时长到达：提示框正显示这一项就原地换掉第二行。
 void HoverTipDimensionReady(const std::wstring& path)
 {
+	if (gTipAddressMode) return;
 	if (!gTipShown) return;
 	if (_wcsicmp(gTipEntry.path.c_str(), path.c_str()) != 0) return;
 	for (int i = 0; i < (int)g.entries.size(); ++i)

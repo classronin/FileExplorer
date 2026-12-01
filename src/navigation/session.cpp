@@ -42,8 +42,12 @@ static std::wstring BuildSessionText()
 		text += std::wstring(L"lockpath=") + (tab.lockPath ? L"1" : L"0") + L"\r\n";
 		swprintf_s(line, L"view=%d\r\n", tab.view);
 		text += line;
-		for (const std::wstring& item : tab.back) text += L"back=" + item + L"\r\n";
-		for (const std::wstring& item : tab.forward) text += L"forward=" + item + L"\r\n";
+		// 历史记录 = 路径 TAB 搜索词 TAB 选中项。文件名里不可能有 TAB，用它当分隔符最省事；
+		// 老版本的 session.ini 只有路径、没有 TAB，读的时候按"无搜索词、无选中"处理。
+		for (const HistoryEntry& item : tab.back)
+			text += L"back=" + item.path + L"\t" + item.filter + L"\t" + item.select + L"\r\n";
+		for (const HistoryEntry& item : tab.forward)
+			text += L"forward=" + item.path + L"\t" + item.filter + L"\t" + item.select + L"\r\n";
 	}
 	return text;
 }
@@ -96,16 +100,64 @@ void LoadSession()
 			int view = _wtoi(value.c_str());
 			if (view >= ViewLargeIcon && view <= ViewExtraLarge) active->view = view;
 		}
-		else if (active && key == L"back") active->back.push_back(value);
-		else if (active && key == L"forward") active->forward.push_back(value);
+		else if (active && (key == L"back" || key == L"forward"))
+		{
+			// "路径 TAB 搜索词 TAB 选中项"。老文件没有 TAB：整行就是路径。
+			HistoryEntry entry;
+			size_t first = value.find(L'\t');
+			if (first == std::wstring::npos) entry.path = value;
+			else
+			{
+				entry.path = value.substr(0, first);
+				size_t second = value.find(L'\t', first + 1);
+				if (second == std::wstring::npos) entry.filter = value.substr(first + 1);
+				else
+				{
+					entry.filter = value.substr(first + 1, second - first - 1);
+					entry.select = value.substr(second + 1);
+				}
+			}
+			if (key == L"back") active->back.push_back(entry);
+			else active->forward.push_back(entry);
+		}
 	}
 
 	g.tabs.clear();
+	// 旧版本的 session.ini 里可能存着 8.3 短名、尾斜杠或 `\\?\` 前缀。统一成现在的写法，
+	// 否则"退回"第一次会点在一个"看着不同、其实就是当前目录"的记录上（第 100 条）。
+	auto normalize = [](const std::wstring& raw)
+	{
+		if (raw.empty() || IsDrivesPath(raw)) return raw;
+		std::wstring norm = NormalizeDir(raw);
+		// 暂时不可达（离线盘、权限）就保留原样：启动阶段不该把还能用的历史清空。
+		return norm.empty() ? raw : norm;
+	};
 	for (Tab& tab : tabs)
 	{
 		if (tab.path.empty()) continue;
+		tab.path = normalize(tab.path);
 		if (!IsDrivesPath(tab.path) && !IsDirectory(tab.path)) continue;
 		tab.name = IsDrivesPath(tab.path) ? std::wstring(kDrivesLabel) : LeafLabel(tab.path);
+		// 历史里的路径同样归一；搜索词是用户输入的原样文本，不动。
+		// 顺手去掉"连续两条同一个位置"的重复项（老版本可能存出来过），
+		// 否则按钮亮着、点一次却没动静，又是"要点两次"的观感。
+		auto tidy = [&](std::vector<HistoryEntry>& stack)
+		{
+			std::vector<HistoryEntry> kept;
+			for (HistoryEntry& entry : stack)
+			{
+				entry.path = normalize(entry.path);
+				if (entry.path.empty()) continue;
+				if (!kept.empty() &&
+					_wcsicmp(kept.back().path.c_str(), entry.path.c_str()) == 0 &&
+					_wcsicmp(kept.back().filter.c_str(), entry.filter.c_str()) == 0)
+					continue;
+				kept.push_back(entry);
+			}
+			stack.swap(kept);
+		};
+		tidy(tab.back);
+		tidy(tab.forward);
 		g.tabs.push_back(tab);
 	}
 	if (g.tabs.empty())

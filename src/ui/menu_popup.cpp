@@ -687,6 +687,7 @@ static void RunPanelCommand(int command)
 		else if (command == 2) EditCopy(false);
 		else if (command == 3) EditPaste();
 		else if (command == 4) EditSelectAll();
+		else if (command == 5) SetClipboardText(g.path);
 		return;
 	}
 	if (panel.source == 5)

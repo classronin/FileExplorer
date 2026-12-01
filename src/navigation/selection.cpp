@@ -204,6 +204,7 @@ static void ResetSearchView()
 void ScheduleSearch()
 {
 	if (!g.hwnd) return;
+	PushSearchHistoryState();
 	g.searchGeneration += 1;
 	// 改了词/清空了词，旧搜索立刻作废：不必再白跑完那棵树。
 	SetLiveSearchGeneration(g.searchGeneration);

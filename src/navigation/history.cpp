@@ -8,7 +8,86 @@
 #include <algorithm>
 #include <cwctype>
 
-void Refresh(bool fromNavigation, bool preserveScroll, bool keepEntries)
+// 两条记录是不是同一个目录。栈里的字符串可能是旧版本 session.ini 留下的 8.3 短名，
+// 也可能带尾斜杠、\\?\ 前缀或不同大小写。只按字符串比会把它当成"能退的目标"，
+// 点下去其实还在同一个目录里 —— 就是"退回要点两次"里最难抓的那类。
+// NormalizeDir 会把短名展开成长名；目录暂时不可达就退回字符串比较。
+static bool SameDir(const std::wstring& a, const std::wstring& b)
+{
+	if (a.empty() || b.empty()) return false;
+	if (_wcsicmp(a.c_str(), b.c_str()) == 0) return true;
+	if (IsDrivesPath(a) || IsDrivesPath(b)) return false;
+	// 两边都要归一化：只归一化一边时，"b 带尾斜杠 / b 是 E: 这种写法"会被判成
+	// 两个地方，点下去画面没变化，看着就像白点一次。
+	std::wstring normA = NormalizeDir(a);
+	std::wstring normB = NormalizeDir(b);
+	if (!normA.empty() && _wcsicmp(normA.c_str(), b.c_str()) == 0) return true;
+	if (!normB.empty() && _wcsicmp(a.c_str(), normB.c_str()) == 0) return true;
+	if (normA.empty() || normB.empty()) return false;
+	return _wcsicmp(normA.c_str(), normB.c_str()) == 0;
+}
+
+// 这个历史条目是不是真的没了。父目录都摸不到（离线网络盘、权限不足）时一律不判死，
+// 宁可在点击时停住，也不要把还能用的历史删掉。
+static bool DefinitelyGone(const std::wstring& path)
+{
+	if (path.empty()) return false;
+	if (IsDrivesPath(path)) return false;
+	if (IsDirectory(path)) return false;
+	std::wstring parent = ParentOf(path);
+	if (parent.empty() || _wcsicmp(parent.c_str(), path.c_str()) == 0) return false;
+	return IsDirectory(parent);
+}
+
+// 两条历史记录是不是同一个"位置"：目录相同，且搜索词相同。
+// 搜索词也算位置的一部分——"A 里搜 abc"和"A 本身"是两处不同的地方（同资源管理器）。
+static bool SameState(const HistoryEntry& a, const HistoryEntry& b)
+{
+	if (_wcsicmp(a.filter.c_str(), b.filter.c_str()) != 0) return false;
+	return SameDir(a.path, b.path);
+}
+
+static HistoryEntry CurrentState()
+{
+	HistoryEntry state;
+	state.path = g.path;
+	state.filter = g.filter;
+	// 记下列表里的"当前项"，回来时重新选上（资源管理器后退也是这样）。
+	if (g.lead >= 0 && g.lead < (int)g.entries.size()) state.select = g.entries[g.lead].path;
+	return state;
+}
+
+// 只往返回栈压一条，不动前进栈（前进/后退时用：跨栈搬运不能把对向历史清掉）。
+static void PushBackNoClear(const HistoryEntry& entry)
+{
+	Tab* tab = CurrentTab();
+	if (!tab) return;
+	if (tab->back.empty() || !SameState(tab->back.back(), entry))
+	{
+		tab->back.push_back(entry);
+		if (tab->back.size() > 64) tab->back.erase(tab->back.begin());
+	}
+}
+
+// 入栈：与栈顶相同的位置不重复压；新走一步就清掉前进栈。
+void PushHistoryBack(const HistoryEntry& entry)
+{
+	PushBackNoClear(entry);
+	if (Tab* tab = CurrentTab()) tab->forward.clear();
+}
+
+static void PushHistoryForward(const HistoryEntry& entry)
+{
+	Tab* tab = CurrentTab();
+	if (!tab) return;
+	if (tab->forward.empty() || !SameState(tab->forward.back(), entry))
+	{
+		tab->forward.push_back(entry);
+		if (tab->forward.size() > 64) tab->forward.erase(tab->forward.begin());
+	}
+}
+
+void Refresh(bool fromNavigation, bool preserveScroll, bool keepEntries, const DirIdentity* identity)
 {
 	if (g.path.empty()) return;
 	const bool drives = IsDrivesPath(g.path);
@@ -54,7 +133,11 @@ void Refresh(bool fromNavigation, bool preserveScroll, bool keepEntries)
 	}
 
 	std::vector<Entry> snapshot;
-	if (fromNavigation && !drives && DirCacheLoad(g.path, snapshot))
+	// 只有导航进来才需要快照；此时才去拿身份（句柄不能白开）。
+	bool snapshotHit = false;
+	if (fromNavigation && !drives)
+		snapshotHit = DirCacheLoad(g.path, identity ? *identity : QueryDirIdentity(g.path), snapshot);
+	if (snapshotHit)
 	{
 		// 先贴持久化目录快照，后台扫描只做校验；不释放图标列表和缩略图，
 		// 避免返回/重进目录时出现先清空再重建的空窗。
@@ -147,17 +230,9 @@ bool NavigateTo(const std::wstring& path, bool record, bool force)
 		_wcsicmp(ParentOf(previous).c_str(), full.c_str()) == 0;
 	if (record && !same && !g.path.empty())
 	{
-		if (Tab* tab = CurrentTab())
-		{
-			// 同一条路径连续入栈没有意义，只会让"返回"第一次点了没反应
-			// （目标就是当前目录），搜索里双击目录再返回就是这个感觉。
-			if (tab->back.empty() || _wcsicmp(tab->back.back().c_str(), g.path.c_str()) != 0)
-			{
-				tab->back.push_back(g.path);
-				if (tab->back.size() > 64) tab->back.erase(tab->back.begin());
-			}
-			tab->forward.clear();
-		}
+		// 记的是"离开时那一处位置"，搜索词一起记：搜索里点进某个结果目录，
+		// 后退要回到这次搜索，而不是回到干净的目录（与资源管理器一致）。
+		PushHistoryBack(CurrentState());
 	}
 
 	// 不再"离开就保存当前视图"。那样每个目录都会被写成一条记录，
@@ -167,8 +242,10 @@ bool NavigateTo(const std::wstring& path, bool record, bool force)
 
 	g.path = full;
 	bool drives = IsDrivesPath(full);
+	// 一次导航只取一次目录身份：视图表与目录快照共用，别各开一个句柄。
+	const DirIdentity identity = drives ? DirIdentity() : QueryDirIdentity(full);
 	int storedView = ViewDetails;
-	bool hadStoredView = !drives && DirViewLoad(full, storedView);
+	bool hadStoredView = !drives && DirViewLoad(full, identity, storedView);
 	// 优先级：手动值 > 按内容自动判定（扫描结果回来时做）> 用户的基础视图。
 	// 驱动器视图不受"查看"影响：内部固定走垂直单列布局（绘制由 DrivesView 接管），
 	// 离开时 NavigateTo 会按目标目录重新算视图，不会把这里的选择带出去。
@@ -180,9 +257,15 @@ bool NavigateTo(const std::wstring& path, bool record, bool force)
 		tab->path = full;
 		tab->name = drives ? std::wstring(kDrivesLabel) : LeafLabel(full);
 		tab->view = g.view;
+		// 进了新目录，这个标签的搜索就作废了；不清的话切走再切回来会把旧词套到新目录上。
+		tab->filter.clear();
 	}
 	g.filter.clear();
 	g.filterCaret = 0;
+	g.historyFilter.clear();
+	// 换了目录，上一次粘贴留下的"待选中"标记不能再算数。
+	g.pasteSelectArmed = false;
+	g.pasteSelectPaths.clear();
 	g.address = drives ? std::wstring(kDrivesLabel) : full;
 	g.addressCaret = (int)g.address.size();
 	g.scrollY = 0;
@@ -191,9 +274,105 @@ bool NavigateTo(const std::wstring& path, bool record, bool force)
 	// 窗口标题固定（kAppTitle），导航时不再 SetWindowText：那一下会让系统重画
 	// 标题栏和任务栏按钮文字，纯属白费 CPU；路径由地址栏负责显示。
 	g.selectAfterScan = selectChild ? previous : std::wstring();
-	Refresh(true);
+	Refresh(true, false, false, &identity);
 	SaveSession();
 	return true;
+}
+
+// 从栈顶往下找第一条"能真的跳过去"的记录：
+//  - 与当前位置相同（同一目录的另一种写法 + 同一搜索词）→ 删掉，继续往前；
+//  - 已经确实不存在的目录 → 删掉，继续往前；
+//  - 暂时进不去的（离线盘、权限）→ 保留，作为目标返回，由调用方报"暂时进不去"。
+// 返回 false 表示这一次点击没有任何可跳转的目标。
+static bool PickHistoryTarget(std::vector<HistoryEntry>& stack, HistoryEntry& target)
+{
+	const HistoryEntry here = CurrentState();
+	for (;;)
+	{
+		while (!stack.empty() && SameState(stack.back(), here))
+			stack.pop_back();
+		if (stack.empty()) return false;
+
+		target = stack.back();
+		if (!DefinitelyGone(target.path)) return true;
+
+		// 目录真没了：这一条永久作废，别留着每次点击都白查一遍。
+		stack.pop_back();
+		target = HistoryEntry();
+	}
+}
+
+// 跳到一条历史记录：目录、搜索词、当时选中的那项一起恢复，
+// 与资源管理器"后退回到那次搜索、并把当初那项重新选上"一致。
+static bool ApplyHistoryState(const HistoryEntry& entry)
+{
+	if (!NavigateTo(entry.path, false)) return false;
+	// 选址要等结果回来才找得到，交给扫描完成那一轮（NavigateTo 刚清过它，
+	// 这里补上；搜索恢复的情况下同样有效）。
+	if (!entry.select.empty()) g.selectAfterScan = entry.select;
+	if (entry.filter.empty() || IsDrivesPath(entry.path)) return true;
+
+	// 搜索词不是白恢复的：先按内存备忘立刻贴结果，再让后台按当前内容重算。
+	g.filter = entry.filter;
+	g.filterCaret = (int)g.filter.size();
+	g.filterAnchor = g.filterCaret;
+	g.historyFilter = g.filter;
+	ScheduleSearch();
+	RunScheduledSearch();
+	if (g.hwnd) InvalidateAll();
+	return true;
+}
+
+// 栈里与"当前位置"等价的记录全部摘掉。跳转成功后正反两个栈都要清一遍：
+// 留着它们只会让下一次点击落在"其实还在这儿"的条目上，看起来就是要按两下。
+static void PruneSameState(std::vector<HistoryEntry>& stack)
+{
+	const HistoryEntry here = CurrentState();
+	stack.erase(std::remove_if(stack.begin(), stack.end(),
+		[&](const HistoryEntry& entry) { return SameState(entry, here); }), stack.end());
+}
+
+bool NextHistoryTarget(const std::vector<HistoryEntry>& stack, HistoryEntry& out)
+{
+	const HistoryEntry here = CurrentState();
+	for (size_t i = stack.size(); i > 0; --i)
+	{
+		const HistoryEntry& entry = stack[i - 1];
+		if (SameState(entry, here)) continue;
+		out = entry;
+		return true;
+	}
+	return false;
+}
+
+// 绘制按钮用：栈里是否真有一条"跳过去会换一处地方"的记录。
+// 只要全是与当前等价的记录，按钮就画成灰的 —— 亮着却点不动比点两次更难受。
+bool HasHistoryTarget(const std::vector<HistoryEntry>& stack)
+{
+	HistoryEntry target;
+	return NextHistoryTarget(stack, target);
+}
+
+// 一次点击必须有一次可见变化。这里把"死记录""与当前位置等价的记录"一路跳过去，
+// 跳过去之后还停在同一处（写法不同、只差搜索词大小写）也算空点，继续往栈里找。
+// 返回 false 表示这一下确实没有可去的地方，调用方不要动另一侧的栈。
+static bool WalkHistory(std::vector<HistoryEntry>& stack, const HistoryEntry& from)
+{
+	for (int guard = 0; guard < 64; ++guard)
+	{
+		HistoryEntry target;
+		if (!PickHistoryTarget(stack, target)) return false;
+		if (!ApplyHistoryState(target))
+		{
+			// 不是"没了"，是暂时进不去（离线盘、权限）：历史保留，但要说明为什么没动。
+			SetStatus(L"暂时进不去：" + target.path, true);
+			return false;
+		}
+		stack.pop_back();
+		if (SameState(CurrentState(), from)) continue;
+		return true;
+	}
+	return false;
 }
 
 void GoBack()
@@ -201,34 +380,18 @@ void GoBack()
 	if (PathLocked()) return;
 	Tab* tab = CurrentTab();
 	if (!tab) return;
-	// 栈里可能残留"就是当前目录"的记录（旧的重复入栈）：一次点击必须有一次可见跳转，
-	// 所以先找到真正不同的那条。注意是"先看成功与否再改栈"——以前的写法先 pop 再
-	// NavigateTo，目标目录已经不存在时那条记录就永久丢了，用户得再点一次才退到上一层。
-	size_t index = tab->back.size();
-	std::wstring target;
-	for (size_t i = tab->back.size(); i > 0; --i)
-	{
-		if (_wcsicmp(tab->back[i - 1].c_str(), g.path.c_str()) != 0)
-		{
-			target = tab->back[i - 1];
-			index = i - 1;
-			break;
-		}
-	}
-	if (target.empty()) return;
-
-	std::wstring from = g.path;
-	if (!NavigateTo(target, false))
-	{
-		// 目标已不存在：只丢掉这一条，别让后面的历史跟着一起消失。
-		tab->back.erase(tab->back.begin() + index);
-		return;
-	}
-	// 连同中间那些"等于当前目录"的重复项一起清掉，一次点击只算一次跳转。
-	tab->back.erase(tab->back.begin() + index, tab->back.end());
-	if (!from.empty() && (tab->forward.empty() ||
-		_wcsicmp(tab->forward.back().c_str(), from.c_str()) != 0))
-		tab->forward.push_back(from);
+	// 一次点击必须有一次可见跳转：上面那些"与当前位置相同"和"已经删掉的目录"
+	// 都在 PickHistoryTarget 里被跳过，不再让用户点第二次。
+	const HistoryEntry from = CurrentState();
+	if (!WalkHistory(tab->back, from)) return;
+	PushHistoryForward(from);
+	PruneSameState(tab->forward);
+	PruneSameState(tab->back);
+	// 回执：状态栏写清这一下退到了哪一站。一次点击有没有生效，看这一行就够，
+	// 不必再靠"再点一下试试"来判断。
+	SetStatus(std::wstring(L"后退 → ") +
+		(IsDrivesPath(g.path) ? std::wstring(kDrivesLabel) : LeafLabel(g.path)));
+	SaveSessionAsync();
 }
 
 void GoForward()
@@ -236,29 +399,14 @@ void GoForward()
 	if (PathLocked()) return;
 	Tab* tab = CurrentTab();
 	if (!tab) return;
-	size_t index = tab->forward.size();
-	std::wstring target;
-	for (size_t i = tab->forward.size(); i > 0; --i)
-	{
-		if (_wcsicmp(tab->forward[i - 1].c_str(), g.path.c_str()) != 0)
-		{
-			target = tab->forward[i - 1];
-			index = i - 1;
-			break;
-		}
-	}
-	if (target.empty()) return;
-
-	std::wstring from = g.path;
-	if (!NavigateTo(target, false))
-	{
-		tab->forward.erase(tab->forward.begin() + index);
-		return;
-	}
-	tab->forward.erase(tab->forward.begin() + index, tab->forward.end());
-	if (!from.empty() && (tab->back.empty() ||
-		_wcsicmp(tab->back.back().c_str(), from.c_str()) != 0))
-		tab->back.push_back(from);
+	const HistoryEntry from = CurrentState();
+	if (!WalkHistory(tab->forward, from)) return;
+	PushBackNoClear(from);
+	PruneSameState(tab->back);
+	PruneSameState(tab->forward);
+	SetStatus(std::wstring(L"前进 → ") +
+		(IsDrivesPath(g.path) ? std::wstring(kDrivesLabel) : LeafLabel(g.path)));
+	SaveSessionAsync();
 }
 
 void GoUp()
@@ -268,5 +416,52 @@ void GoUp()
 	std::wstring parent = ParentOf(g.path);
 	if (parent.empty() || _wcsicmp(parent.c_str(), g.path.c_str()) == 0) return;
 	NavigateTo(parent, true);
+}
+
+// 搜索的开始与结束各算一次位置变化。资源管理器里搜索本身是一处"地点"：
+// 从目录进搜索、从搜索退回目录，两次都能用后退/前进走。这里只在
+// "有没有搜索词"发生变化时压一条，不会每敲一个字就多一条。
+void PushSearchHistoryState()
+{
+	if (g.path.empty()) return;
+	const bool wasSearching = !g.historyFilter.empty();
+	const bool nowSearching = !g.filter.empty();
+	if (wasSearching == nowSearching) return;
+
+	HistoryEntry previous;
+	previous.path = g.path;
+	previous.filter = g.historyFilter;
+	PushHistoryBack(previous);
+	g.historyFilter = g.filter;
+}
+
+// 死历史清理：进程内只做一次，时机是第一次后台扫描把结果交回来的那一刻。
+// 不放在启动瞬间，是因为那时逐个 GetFileAttributes 会把首帧拖慢；扫描回来时进程已跑热，
+// 而且待清理的条目就几十个，代价可以忽略。
+void PruneDeadHistoryOnce()
+{
+	static bool done = false;
+	if (done) return;
+	done = true;
+
+	bool changed = false;
+	auto sweep = [&](std::vector<HistoryEntry>& stack)
+	{
+		for (size_t i = stack.size(); i > 0; --i)
+		{
+			// 判死用 DefinitelyGone：父目录都摸不到的（离线盘、权限）不算死，留着。
+			if (DefinitelyGone(stack[i - 1].path))
+			{
+				stack.erase(stack.begin() + (i - 1));
+				changed = true;
+			}
+		}
+	};
+	for (Tab& tab : g.tabs)
+	{
+		sweep(tab.back);
+		sweep(tab.forward);
+	}
+	if (changed) SaveSessionAsync();
 }
 

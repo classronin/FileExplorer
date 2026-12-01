@@ -7,6 +7,8 @@
 #include "ui/ui.h"
 
 #include <windowsx.h>
+#include <shlobj.h>
+#include <shobjidl_core.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -243,6 +245,38 @@ static bool LooksLikeBareUrl(const std::wstring& text)
 	return true;
 }
 
+// shell:Startup / ::{CLSID} 这类是 Shell 命名空间，不是文件系统路径。
+// 依据 STR_PARSE_SHELL_PROTOCOL_TO_FILE_OBJECTS：桌面文件夹的 ParseDisplayName
+// 支持 "shell:" 前缀，SHParseDisplayName 正是走这一层。
+// 解析出的条目如果有文件系统位置（shell:startup → AppData\Roaming\...\Startup），
+// 就按普通目录打开；没有文件系统位置的（shell:AppsFolder、控制面板）交回资源管理器。
+static bool OpenShellNamespace(const std::wstring& text)
+{
+	PIDLIST_ABSOLUTE pidl = nullptr;
+	if (FAILED(SHParseDisplayName(text.c_str(), nullptr, &pidl, 0, nullptr)) || !pidl) return false;
+
+	std::wstring folder;
+	PWSTR name = nullptr;
+	if (SUCCEEDED(SHGetNameFromIDList(pidl, SIGDN_FILESYSPATH, &name)) && name)
+	{
+		folder = name;
+		CoTaskMemFree(name);
+	}
+	ILFree(pidl);
+
+	if (!folder.empty() && IsDirectory(folder))
+	{
+		NavigateTo(folder, true);
+		return true;
+	}
+
+	// 只做文件系统树，命名空间留给资源管理器，别在这里假装能浏览。
+	std::wstring args = L"\"" + text + L"\"";
+	ShellExecuteW(g.hwnd, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+	SetStatus(L"该位置没有文件系统路径，已交给资源管理器");
+	return true;
+}
+
 void SubmitAddress()
 {
 	std::wstring text = Trim(g.address);
@@ -267,14 +301,25 @@ void SubmitAddress()
 			std::wstring arguments = L"/K cd /d \"" + g.path + L"\"";
 			if (!extra.empty()) arguments += L" && " + extra;
 			ShellExecuteW(g.hwnd, L"open", L"cmd.exe", arguments.c_str(), g.path.c_str(), SW_SHOWNORMAL);
-			g.address = g.path;
+			g.address = DisplayPath(g.path);
 			if (g.hwnd) InvalidateAll();
 			return;
+		}
+		// shell: 与 ::{CLSID} 先解析成命名空间条目；能落到文件系统的就走普通目录。
+		if (lower.rfind(L"shell:", 0) == 0 || lower.rfind(L"::{", 0) == 0)
+		{
+			if (OpenShellNamespace(text))
+			{
+				g.address = DisplayPath(g.path);
+				g.addressCaret = (int)g.address.size();
+				if (g.hwnd) InvalidateAll();
+				return;
+			}
 		}
 		if (lower.rfind(L"http://", 0) == 0 || lower.rfind(L"https://", 0) == 0)
 		{
 			ShellExecuteW(g.hwnd, L"open", text.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-			g.address = g.path;
+			g.address = DisplayPath(g.path);
 			if (g.hwnd) InvalidateAll();
 			return;
 		}
@@ -284,19 +329,19 @@ void SubmitAddress()
 		{
 			std::wstring url = L"http://" + text;
 			ShellExecuteW(g.hwnd, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-			g.address = g.path;
+			g.address = DisplayPath(g.path);
 			if (g.hwnd) InvalidateAll();
 			return;
 		}
 		if (!NavigateTo(text, true))
 		{
-			g.address = g.path;
+			g.address = DisplayPath(g.path);
 			g.addressCaret = (int)g.address.size();
 		}
 	}
 	else
 	{
-		g.address = g.path;
+		g.address = DisplayPath(g.path);
 	}
 	if (g.hwnd) InvalidateAll();
 }

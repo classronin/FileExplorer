@@ -64,6 +64,16 @@ std::wstring ApiPath(const std::wstring& path)
 	return path;
 }
 
+// 前缀只该出现在交给系统调用的那一刻；一旦进了 g.path，地址栏、面包屑、
+// ParentOf 全都不认它，`\\?\C:` 会被当成卷名。所以输入侧统一剥掉。
+std::wstring StripApiPrefix(const std::wstring& path)
+{
+	if (path.compare(0, 8, L"\\\\?\\UNC\\") == 0) return L"\\\\" + path.substr(8);
+	if (path.compare(0, 4, L"\\\\?\\") == 0) return path.substr(4);
+	if (path.compare(0, 4, L"\\\\.\\") == 0) return path.substr(4);
+	return path;
+}
+
 bool PathExists(const std::wstring& path)
 {
 	if (path.empty()) return false;
@@ -97,6 +107,9 @@ std::wstring NormalizeDir(const std::wstring& input)
 	DWORD expandedLength = ExpandEnvironmentStringsW(value.c_str(), expanded, 4096);
 	if (expandedLength > 0 && expandedLength < 4096) value = expanded;
 
+	// 从资源管理器"复制路径"粘进来的可能带 \\?\，先剥掉再解析。
+	value = StripApiPrefix(value);
+
 	if (value.size() == 2 && value[1] == L':') value += L'\\';
 
 	std::wstring candidate = value;
@@ -120,13 +133,60 @@ std::wstring NormalizeDir(const std::wstring& input)
 	}
 	if (result.size() == 2 && result[1] == L':') result += L'\\';
 
+	// 8.3 短名（IMAGEB~1、第01层~1）和资源管理器对不上，统一换成长名。
+	// 换不出来（网络路径没有长名、权限不足）就保持原样，不当作失败。
+	wchar_t longName[32768] = {};
+	DWORD longLength = GetLongPathNameW(ApiPath(result).c_str(), longName, 32768);
+	if (longLength > 0 && longLength < 32768)
+		result = StripApiPrefix(std::wstring(longName, longLength));
+
 	if (!IsDirectory(result)) return std::wstring();
+	return result;
+}
+
+// 地址栏显示用的路径：超过 MAX_PATH 那种长路径，资源管理器会退化成 8.3 短名
+// （E:\GitHub\C\ImageBrowser\...\第10层超长目录名称_abcdefghijklmnop → E:\GitHub\C\IMAGEB~1\...\第10层~1），
+// 否则一屏只能露出字头，等于没法看。这里照做，但只用于显示与地址栏编辑框的初值：
+// g.path、历史、任何文件 API 仍然全是长名（NormalizeDir 会把短名换回长名）。
+// 依据：实测 GetShortPathNameW 裸长路径返回 0 / ERROR_PATH_NOT_FOUND，
+// 加 \\?\ 前缀后 311 字符 → 101 字符；不加前缀时 MAX_PATH 以内不受影响。
+std::wstring DisplayPath(const std::wstring& path)
+{
+	if (path.size() < MAX_PATH) return path;
+
+	static std::wstring cachedIn;
+	static std::wstring cachedOut;
+	if (cachedIn == path) return cachedOut;
+
+	std::wstring api = ApiPath(path);
+	std::wstring result = path;
+	if (!api.empty())
+	{
+		std::wstring buffer(MAX_PATH * 2, L'\0');
+		for (int attempt = 0; attempt < 4; ++attempt)
+		{
+			DWORD length = GetShortPathNameW(api.c_str(), &buffer[0], (DWORD)buffer.size());
+			if (length == 0 || length >= buffer.size()) 
+			{
+				if (length == 0) break;
+				buffer.assign((size_t)length + 1, L'\0');
+				continue;
+			}
+			result = StripApiPrefix(std::wstring(buffer.c_str(), length));
+			break;
+		}
+	}
+	// 换不出短名（卷上关了 8.3、网络路径没有短名）或没变短，就老实显示长路径。
+	if (result.size() >= path.size()) result = path;
+
+	cachedIn = path;
+	cachedOut = result;
 	return result;
 }
 
 std::wstring ParentOf(const std::wstring& path)
 {
-	std::wstring value = path;
+	std::wstring value = StripApiPrefix(path);
 	while (value.size() > 3 && (value.back() == L'\\' || value.back() == L'/')) value.pop_back();
 	if (value.size() <= 3) return value;
 
@@ -140,7 +200,7 @@ std::wstring ParentOf(const std::wstring& path)
 
 std::wstring LeafLabel(const std::wstring& path)
 {
-	std::wstring value = path;
+	std::wstring value = StripApiPrefix(path);
 	while (value.size() > 3 && (value.back() == L'\\' || value.back() == L'/')) value.pop_back();
 	if (value.size() <= 3) return value;
 	size_t slash = value.find_last_of(L'\\');

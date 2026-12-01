@@ -14,7 +14,9 @@ Tab* CurrentTab()
 	return &g.tabs[g.tab];
 }
 
-void SwitchTab(int index)
+// 真正切过去：只管激活 + 恢复目标标签自己的搜索词。
+// 谁保存"离开那个标签时"的搜索词，由外层决定（SwitchTab / CloseTab 的时机不同）。
+static void ActivateTab(int index)
 {
 	if (index < 0 || index >= (int)g.tabs.size()) return;
 	g.tab = index;
@@ -22,7 +24,27 @@ void SwitchTab(int index)
 	g.iconLabelRowsValid = false;
 	EnsureSidebarVisible(index);
 	std::wstring target = g.tabs[index].path;
+	std::wstring restore = g.tabs[index].filter;
 	NavigateTo(target, false, true);
+	// NavigateTo 一定清空搜索；这里把该标签自己的词接回来，与离开时看到的一致。
+	if (!restore.empty() && !IsDrivesPath(g.path))
+	{
+		g.filter = restore;
+		g.filterCaret = (int)g.filter.size();
+		g.filterAnchor = g.filterCaret;
+		g.historyFilter = g.filter;
+		ScheduleSearch();
+		RunScheduledSearch();
+	}
+	if (g.hwnd) InvalidateAll();
+}
+
+void SwitchTab(int index)
+{
+	// 走之前先把当前搜索词留在原标签上；不这么做，切标签就等于把搜索扔了。
+	// 注意只能在 g.tab 还没变的时候保存，CloseTab 那类已经改过下标的不许走这里。
+	if (Tab* old = CurrentTab()) old->filter = g.filter;
+	ActivateTab(index);
 }
 
 void AddTab(const std::wstring& path, bool select)
@@ -56,7 +78,8 @@ void CloseTab(int index)
 	if (g.tab > index) g.tab -= 1;
 	else if (g.tab == index) g.tab = std::min(index, (int)g.tabs.size() - 1);
 	if (g.tab < 0) g.tab = 0;
-	SwitchTab(g.tab);
+	// 已经改过下标：这里不能走 SwitchTab（它会把屏幕上这份搜索词写进要激活的标签）。
+	ActivateTab(g.tab);
 	SaveSession();
 }
 

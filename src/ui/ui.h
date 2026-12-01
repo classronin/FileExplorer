@@ -6,6 +6,8 @@ RECT MenuItemRect(int index);
 int MenuIndexAt(POINT pt);
 int ToolbarButtonAt(POINT pt);
 RECT AddressRect();
+// 地址栏编辑态的水平滚动量（像素）：插入符不动就不动字。
+int AddressTextScroll(HDC dc, const RECT& text);
 void DrawAddressBar(HDC dc);
 int AddressPartAt(POINT pt);
 int AddressChevronAt(POINT pt);

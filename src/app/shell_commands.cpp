@@ -70,6 +70,21 @@ void OpenSelectionInNewTab()
 	OpenPathInNewTab(g.entries[index].path, g.entries[index].isDir);
 }
 
+// 在资源管理器中打开某条路径并选中它。
+// 走 SHOpenFolderAndSelectItems 而不是 `explorer.exe /select,"路径"`：
+// 命令行那条拼进去的路径超过 MAX_PATH 就打不开，而 Shell 条目按命名空间解析不受限。
+// 依据：SHOpenFolderAndSelectItems 文档 —— cidl 传 0 时 pidlFolder 直接给一个完整条目，
+// 函数会打开父目录并选中它；文档同时要求调用前完成 CoInitialize（main.cpp 已 OleInitialize）。
+static bool SelectInSystemExplorer(const std::wstring& path)
+{
+	PIDLIST_ABSOLUTE pidl = nullptr;
+	if (FAILED(SHParseDisplayName(path.c_str(), nullptr, &pidl, 0, nullptr)) || !pidl)
+		return false;
+	HRESULT hr = SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+	ILFree(pidl);
+	return SUCCEEDED(hr);
+}
+
 // 交给系统资源管理器：文件 = 打开父目录并选中它；目录 = 直接打开这个目录。
 // 冷门动词（发送到、打开方式、第三方扩展）都从这里走，我们不再碰 IContextMenu。
 void OpenInSystemExplorer()
@@ -86,9 +101,10 @@ void OpenInSystemExplorer()
 	if (selected != 1 || target.empty())
 	{
 		// 多选/没选中：打开当前目录本身。
+		// 注意不能拿目录去 SelectInSystemExplorer：那条语义是"打开父目录并选中它"，
+		// 这里要的是"进入它"。
 		if (g.path.empty() || IsDrivesPath(g.path)) return;
-		std::wstring args = L"\"" + g.path + L"\"";
-		ShellExecuteW(g.hwnd, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+		OpenPathShell(g.path);
 		return;
 	}
 
@@ -108,8 +124,13 @@ void OpenInSystemExplorer()
 		}
 	}
 
-	std::wstring args = isDir ? (L"\"" + target + L"\"") : (L"/select,\"" + target + L"\"");
-	ShellExecuteW(g.hwnd, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+	// 目录：进入它；文件：打开父目录并选中它。两者语义不同，接口也不同。
+	if (isDir) OpenPathShell(target);
+	else if (!SelectInSystemExplorer(target))
+	{
+		std::wstring args = L"/select,\"" + target + L"\"";
+		ShellExecuteW(g.hwnd, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+	}
 }
 
 // ---------------------------------------------------------------------------

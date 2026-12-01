@@ -45,6 +45,8 @@ int WindowDpi(HWND hwnd)
 
 void HandleMouseMove(HWND hwnd, POINT pt, bool leftDown)
 {
+	// 鼠标已经松开（在窗口外抬手等）就撤销"按下"，免得下一次任意抬手误触发导航。
+	if (!leftDown) g.pressToolbar = -1;
 	if (g.sidebarDrag)
 	{
 		int width = MulDiv(pt.x, 96, g.dpi ? g.dpi : 96);
@@ -278,9 +280,16 @@ void HandleLeftDown(HWND hwnd, POINT pt)
 	}
 
 	int tool = ToolbarButtonAt(pt);
-	if (tool == 0) { GoBack(); return; }
-	if (tool == 1) { GoForward(); return; }
-	if (tool == 2) { GoUp(); return; }
+	if (tool >= 0)
+	{
+		// 按下只记"按在哪个按钮上"，抬手才执行 —— 和系统工具栏一致。
+		// 以前按下即执行：万一这次按下被激活/提示窗之类的路径吃掉一次，用户就只
+		// 能再点第二下（后退/前进"要点两次"）。改成抬手判定后，一次点击只依赖一次抬手。
+		g.pressToolbar = tool;
+		SetCapture(hwnd);
+		InvalidateAll();
+		return;
+	}
 
 	if (InRect(AddressRect(), pt))
 	{
@@ -400,6 +409,23 @@ void HandleLeftDown(HWND hwnd, POINT pt)
 
 void HandleLeftUp(HWND hwnd, POINT pt)
 {
+	if (g.pressToolbar >= 0)
+	{
+		// 抬手时指针还在同一个按钮上才算点击（按在按钮上拖出去松手＝取消）。
+		int pressed = g.pressToolbar;
+		g.pressToolbar = -1;
+		if (GetCapture() == hwnd) ReleaseCapture();
+		int over = ToolbarButtonAt(pt);
+		InvalidateAll();
+		if (over == pressed)
+		{
+			if (pressed == 0) GoBack();
+			else if (pressed == 1) GoForward();
+			else if (pressed == 2) GoUp();
+		}
+		UpdateHover(pt);
+		return;
+	}
 	if (g.sidebarDrag)
 	{
 		g.sidebarDrag = false;

@@ -37,8 +37,10 @@ struct ScanPathLess
 
 // 按路径把新扫描结果合并进旧条目：旧条目保留图标/缩略图/图片尺寸，
 // 只有字段或结构变化才标记需要重绘，避免 F5 清空整页重建。
+// added 非空时把"这次扫描才出现"的路径收进去（粘贴后按新增项做自动选中）。
 static void MergeScanEntries(const std::vector<Entry>& oldEntries, const std::vector<Entry>& scanned,
-	std::vector<Entry>& merged, bool& structuralChange, bool& visualChange)
+	std::vector<Entry>& merged, bool& structuralChange, bool& visualChange,
+	std::vector<std::wstring>* added = nullptr)
 {
 	std::map<std::wstring, const Entry*, ScanPathLess> oldByPath;
 	for (const Entry& old : oldEntries) oldByPath[old.path] = &old;
@@ -58,6 +60,7 @@ static void MergeScanEntries(const std::vector<Entry>& oldEntries, const std::ve
 			merged.push_back(current);
 			structuralChange = true;
 			visualChange = true;
+			if (added) added->push_back(current.path);
 			continue;
 		}
 
@@ -131,6 +134,9 @@ void HandleScanMessage(LPARAM lParam)
 	ScanResult* result = (ScanResult*)lParam;
 	if (!result) return;
 
+	// 第一次扫描回来时顺手清一次历史里的死目录（进程内只做一次，见 history.cpp）。
+	PruneDeadHistoryOnce();
+
 	if (result->generation == g.generation && _wcsicmp(result->path.c_str(), g.path.c_str()) == 0)
 	{
 		std::vector<std::wstring> selectedPaths;
@@ -157,6 +163,8 @@ void HandleScanMessage(LPARAM lParam)
 			g.anchor = -1;
 			g.scanning = false;
 			g.selectAfterScan.clear();
+			// 搜索视图不按"新增项"自动选中（列表是递归扁平结果），这次粘贴的标记就此作废。
+			g.pasteSelectArmed = false;
 			RequestVisibleThumbs();
 			ScheduleSearch();
 			delete result;
@@ -165,8 +173,11 @@ void HandleScanMessage(LPARAM lParam)
 
 		bool structuralChange = false;
 		bool visualChange = false;
+		int pasteScrollTo = -1;
 		std::vector<Entry> merged;
-		MergeScanEntries(g.entries, result->entries, merged, structuralChange, visualChange);
+		std::vector<std::wstring> addedPaths;
+		MergeScanEntries(g.entries, result->entries, merged, structuralChange, visualChange,
+			g.pasteSelectArmed ? &addedPaths : nullptr);
 		g.directoryEntries = std::move(merged);
 		g.entries = g.directoryEntries;
 
@@ -212,6 +223,37 @@ void HandleScanMessage(LPARAM lParam)
 			}
 		}
 		if (g.anchor < 0) g.anchor = g.lead;
+		// 粘贴后的自动选中：选中"这次扫描才出现"的条目（粘贴出来的东西），放在最后，
+		// 覆盖上面恢复的旧选择。不按目标名字猜：重名被 Shell 改成"文件 (2).ext"时，
+		// 猜名字会选错甚至选不中。
+		if (g.pasteSelectArmed)
+		{
+			g.pasteSelectArmed = false;
+			// 新增项优先；覆盖粘贴没有新增项时退回"粘贴目标路径"。
+			const std::vector<std::wstring>& wanted = addedPaths.empty() ? g.pasteSelectPaths : addedPaths;
+			if (!wanted.empty())
+			{
+				g.sel.assign(g.entries.size(), 0);
+				int first = -1;
+				for (const std::wstring& path : wanted)
+				{
+					for (int i = 0; i < (int)g.entries.size(); ++i)
+					{
+						if (_wcsicmp(g.entries[i].path.c_str(), path.c_str()) != 0) continue;
+						g.sel[i] = 1;
+						if (first < 0) first = i;
+						break;
+					}
+				}
+				if (first >= 0)
+				{
+					g.lead = first;
+					g.anchor = first;
+					pasteScrollTo = first;
+				}
+			}
+			g.pasteSelectPaths.clear();
+		}
 		g.selectAfterScan.clear();
 		g.scanning = false;
 
@@ -243,6 +285,18 @@ void HandleScanMessage(LPARAM lParam)
 		{
 			g.listLayoutValid = false;
 			g.iconLabelRowsValid = false;
+			// 覆盖粘贴时列表结构没变，但用户得看见选中的那个条目。
+			if (pasteScrollTo >= 0)
+			{
+				for (int i = 0; i < (int)g.visible.size(); ++i)
+				{
+					if (g.visible[i] == pasteScrollTo)
+					{
+						EnsureVisible(i);
+						break;
+					}
+				}
+			}
 		}
 
 		if (structuralChange || visualChange)

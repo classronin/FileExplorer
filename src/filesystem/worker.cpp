@@ -76,7 +76,10 @@ bool gStarted = false;
 std::unordered_set<std::wstring> gPending;
 // 本视图内确认取不到缩略图的条目（同尺寸）。进目录/刷新时清空，不跨目录记忆：
 // Explorer 与 Explorer++ 都不做"失败重试循环"，靠的是下次进目录再抽一次。
-std::unordered_set<std::wstring> gFailed;
+// 记的是"失败了几次"而不是"失败过"：用户装好缩略图扩展（例如 Icaros 接管 .webp）
+// 之后，不需要重启程序——同一视图内再给两次机会就能自己长出来。
+constexpr int kThumbFailLimit = 2;
+std::unordered_map<std::wstring, int> gFailed;
 // "这张图比目标尺寸小、已经补过一次正确尺寸的抽取"：每个条目每视图只补一次，
 // 免得 Shell 就是只能给这么小时，每帧都重排一次任务。
 std::unordered_set<std::wstring> gUpgrade;
@@ -385,7 +388,9 @@ int ThumbPendingCount()
 
 bool ThumbFailed(const std::wstring& path, int size)
 {
-	return gFailed.find(ThumbKey(path, size)) != gFailed.end();
+	std::wstring key = ThumbKey(path, size);
+	auto it = gFailed.find(key);
+	return it != gFailed.end() && it->second >= kThumbFailLimit;
 }
 
 // 手上那张图是不是明显小于目标尺寸（例如系统缓存里只有 96 的旧图，却被请求成 144）。
@@ -441,7 +446,7 @@ void InvalidateThumbForPath(const std::wstring& path)
 	std::wstring prefix = path + L"|";
 	for (auto it = gFailed.begin(); it != gFailed.end();)
 	{
-		if (_wcsnicmp(it->c_str(), prefix.c_str(), prefix.size()) == 0) it = gFailed.erase(it);
+		if (_wcsnicmp(it->first.c_str(), prefix.c_str(), prefix.size()) == 0) it = gFailed.erase(it);
 		else ++it;
 	}
 	// 文件变了，之前问到的尺寸/时长作废，下次重绘重新排队。
@@ -647,23 +652,27 @@ void HandleThumbMessage(LPARAM lParam)
 		}
 	}
 	int visibleIndex = entryIndex >= 0 ? VisibleAt(entryIndex) : -1;
-	bool media = entryIndex >= 0 && !g.entries[entryIndex].isDir &&
-		(IsImageFile(g.entries[entryIndex].name) || IsVideoFile(g.entries[entryIndex].name));
+	// 按路径判定是不是媒体，不依赖当前列表：结果回来时用户可能已经换了目录。
+	bool media = IsImageFile(payload->path) || IsVideoFile(payload->path);
 
 	if (payload->width > 0 && payload->height > 0 && !payload->pixels.empty())
 	{
-		CommitThumbPayload(*payload);
-
 		if (payload->iconFallback && media)
 		{
-			// 只拿到文件图标：本视图里就当没有缩略图，不再自行重试
-			// （Shell 抽不出来，重试也抽不出来；下次进目录/刷新会重新抽一次）。
-			gFailed.insert(key);
+			// 媒体文件只拿到文件图标：图标由 DrawShellIcon 负责，这里**不提交**成缩略图。
+			// 提交了 FindThumb 就会命中，"这张图够大、不用再抽"——结果是永远停在图标，
+			// 装好缩略图扩展也长不出来（.webp 这类就卡在这条路上）。
+			// 只记一次失败，下一次重绘/换视图再抽；连续失败到上限才真正封死。
+			++gFailed[key];
+		}
+		else
+		{
+			CommitThumbPayload(*payload);
 		}
 	}
 	else
 	{
-		gFailed.insert(key);
+		++gFailed[key];
 	}
 
 	delete payload;

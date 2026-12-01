@@ -22,6 +22,8 @@ int ToolbarButtonAt(POINT pt)
 	for (int i = 0; i < 3; ++i)
 	{
 		RECT box = ToolbarButtonRect(i);
+		// 按钮之间只隔 S(4)：两边各放宽 S(2) 刚好补满空隙，点缝隙也算点按钮。
+		InflateRect(&box, S(2), S(2));
 		if (pt.x >= box.left && pt.x < box.right && pt.y >= box.top && pt.y < box.bottom) return i;
 	}
 	return -1;
@@ -59,8 +61,8 @@ void DrawToolbar(HDC dc)
 	bool locked = PathLocked();
 	if (Tab* tab = CurrentTab())
 	{
-		canBack = !locked && !tab->back.empty();
-		canForward = !locked && !tab->forward.empty();
+		canBack = !locked && HasHistoryTarget(tab->back);
+		canForward = !locked && HasHistoryTarget(tab->forward);
 	}
 	bool canUp = !locked && !g.path.empty() && ParentOf(g.path) != g.path;
 
@@ -68,7 +70,9 @@ void DrawToolbar(HDC dc)
 	{
 		RECT box = ToolbarButtonRect(i);
 		bool enabled = i == 0 ? canBack : (i == 1 ? canForward : canUp);
-		if (enabled && g.hoverToolbar == i)
+		if (enabled && g.pressToolbar == i)
+			RoundFill(dc, box, S(4), Mix(g.cHover, g.cText, 15));
+		else if (enabled && g.hoverToolbar == i)
 			RoundFill(dc, box, S(4), g.cHover);
 		DrawChevron(dc, box, i, g.cText, enabled);
 	}
@@ -96,19 +100,36 @@ void DrawToolbar(HDC dc)
 		Text(dc, L"搜索（含子目录）", searchText, g.cDim, g.fontUi, DT_SINGLELINE | DT_VCENTER);
 	else
 	{
+		int selLeft = 0;
+		int selRight = 0;
+		int selStart = 0;
+		int selEnd = 0;
 		if (g.focus == FocusSearch && EditHasSelection())
 		{
-			int start = 0;
-			int end = 0;
-			EditSelectionRange(start, end);
-			int x1 = searchText.left + TextCaretX(dc, g.filter, start, g.fontUi);
-			int x2 = searchText.left + TextCaretX(dc, g.filter, end, g.fontUi);
-			x1 = (std::max)(x1, (int)searchText.left);
-			x2 = (std::min)(x2, (int)searchText.right);
-			if (x2 > x1)
-				Fill(dc, RECT{ x1, searchText.top + S(3), x2, searchText.bottom - S(3) }, g.cSelect);
+			EditSelectionRange(selStart, selEnd);
+			int x1 = searchText.left + TextCaretX(dc, g.filter, selStart, g.fontUi);
+			int x2 = searchText.left + TextCaretX(dc, g.filter, selEnd, g.fontUi);
+			selLeft = (std::max)(x1, (int)searchText.left);
+			selRight = (std::min)(x2, (int)searchText.right);
+			// 和地址栏/重命名框一致：系统高亮蓝。灰色 cSelect 是列表行选中的底色。
+			if (selRight > selLeft)
+				Fill(dc, RECT{ selLeft, searchText.top + S(3), selRight, searchText.bottom - S(3) }, g.cEditSelect);
 		}
 		Text(dc, g.filter, searchText, g.cText, g.fontUi, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+		// 选中那一截用高亮前景色再画一次，只裁在选区里：整行不拆段，字距才对得齐。
+		if (selRight > selLeft)
+		{
+			std::wstring part = g.filter.substr(selStart, selEnd - selStart);
+			int partX = searchText.left + TextCaretX(dc, g.filter, selStart, g.fontUi);
+			RECT box{ partX, searchText.top, partX + TextCaretX(dc, part, (int)part.size(), g.fontUi), searchText.bottom };
+			int saved = SaveDC(dc);
+			if (saved)
+			{
+				IntersectClipRect(dc, selLeft, searchText.top, selRight, searchText.bottom);
+				Text(dc, part, box, g.cEditSelectText, g.fontUi, DT_SINGLELINE | DT_VCENTER);
+				RestoreDC(dc, saved);
+			}
+		}
 	}
 
 	if (g.focus == FocusSearch && g.caretOn)

@@ -11,7 +11,7 @@ int ShellIconIndex(const std::wstring& path, bool large)
 {
 	SHFILEINFOW info{};
 	UINT flags = SHGFI_SYSICONINDEX | (large ? SHGFI_LARGEICON : SHGFI_SMALLICON);
-	if (SHGetFileInfoW(ApiPath(path).c_str(), 0, &info, sizeof(info), flags))
+	if (SHGetFileInfoW(path.c_str(), 0, &info, sizeof(info), flags))
 		return info.iIcon;
 	return 0;
 }
@@ -48,7 +48,7 @@ HBITMAP CachedShellIconBitmap(const std::wstring& path, int px)
 	}
 
 	IShellItemImageFactory* factory = nullptr;
-	if (FAILED(SHCreateItemFromParsingName(ApiPath(path).c_str(), nullptr, IID_PPV_ARGS(&factory))) || !factory)
+	if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&factory))) || !factory)
 		return nullptr;
 	SIZE size{ px, px };
 	HBITMAP bitmap = nullptr;

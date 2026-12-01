@@ -274,14 +274,14 @@ static bool ShellFileOpLong(UINT function, const std::vector<std::wstring>& path
 	IShellItem* target = nullptr;
 	if (function != FO_DELETE && !destination.empty())
 	{
-		if (FAILED(SHCreateItemFromParsingName(ApiPath(destination).c_str(), nullptr,
+		if (FAILED(SHCreateItemFromParsingName(destination.c_str(), nullptr,
 			IID_PPV_ARGS(&target))))
 			ok = false;
 	}
 	for (size_t i = 0; ok && i < paths.size(); ++i)
 	{
 		IShellItem* item = nullptr;
-		if (FAILED(SHCreateItemFromParsingName(ApiPath(paths[i]).c_str(), nullptr,
+		if (FAILED(SHCreateItemFromParsingName(paths[i].c_str(), nullptr,
 			IID_PPV_ARGS(&item))))
 		{
 			ok = false;
@@ -358,7 +358,7 @@ bool ShellFileOp(UINT function, const std::vector<std::wstring>& paths, const st
 static bool InvokeShellVerb(const std::wstring& path, const char* verb)
 {
 	IShellItem* item = nullptr;
-	if (FAILED(SHCreateItemFromParsingName(ApiPath(path).c_str(), nullptr, IID_PPV_ARGS(&item))) || !item)
+	if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item))) || !item)
 		return false;
 	bool ok = false;
 	IContextMenu* menu = nullptr;
@@ -608,6 +608,9 @@ bool DoNewFolder(const std::wstring& name)
 		g.filter.clear();
 		g.filterCaret = 0;
 		g.filterAnchor = 0;
+		// 这里清词是为了拿到完整目录列表，不算用户退出搜索：
+		// historyFilter 一起清掉，免得多压一条重复的历史记录。
+		g.historyFilter.clear();
 		g.entries = g.directoryEntries;
 	}
 	g.directoryEntries.push_back(entry);

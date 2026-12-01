@@ -32,7 +32,7 @@ COLORREF Mix(COLORREF a, COLORREF b, int percentB);
 void ApplyFonts();
 void ApplyTheme();
 void DrawComposition(HDC dc, const RECT& rect, const std::wstring& base, int caret,
-	const std::wstring& composition, HFONT font);
+	const std::wstring& composition, HFONT font, int scroll = 0);
 HBITMAP CreateQrBitmap();
 
 std::wstring ExeDirectory();

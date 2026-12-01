@@ -80,7 +80,7 @@ static HICON CachedPathIcon(const std::wstring& path, int px, bool large)
 	SHFILEINFOW info{};
 	UINT flags = SHGFI_ICON | (large ? SHGFI_LARGEICON : SHGFI_SMALLICON);
 	HICON icon = nullptr;
-	if (SHGetFileInfoW(ApiPath(path).c_str(), 0, &info, sizeof(info), flags)) icon = info.hIcon;
+	if (SHGetFileInfoW(path.c_str(), 0, &info, sizeof(info), flags)) icon = info.hIcon;
 	if (cache.size() > 256)
 	{
 		for (auto& item : cache)
@@ -100,7 +100,7 @@ static int CachedPathIconIndex(const std::wstring& path)
 
 	SHFILEINFOW info{};
 	int index = -1;
-	if (SHGetFileInfoW(ApiPath(path).c_str(), 0, &info, sizeof(info), SHGFI_SYSICONINDEX)) index = info.iIcon;
+	if (SHGetFileInfoW(path.c_str(), 0, &info, sizeof(info), SHGFI_SYSICONINDEX)) index = info.iIcon;
 	if (cache.size() > 512) cache.clear();
 	cache[path] = index;
 	return index;
@@ -1273,7 +1273,14 @@ void DrawList(HDC dc)
 
 	if (g.visible.empty())
 	{
-		std::wstring message = g.filter.empty() ? L"此文件夹为空" : L"没有匹配项";
+		// 扫描还没回来时一个字都不许说"为空"：后退/前进到一个没访问过的目录，
+		// 列表先是空的（没有快照），这时写"此文件夹为空"等于告诉用户"没跳过来"，
+		// 用户就会再点一下——这正是"退回要按两次"看起来的样子。
+		std::wstring message;
+		if (!g.filter.empty())
+			message = g.scanning ? L"正在搜索…" : L"没有匹配项";
+		else
+			message = g.scanning ? L"正在打开…" : L"此文件夹为空";
 		Text(dc, message, list, g.cDim, g.fontUi, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 	}
 

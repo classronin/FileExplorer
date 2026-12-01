@@ -309,9 +309,12 @@ void FocusEdit(int target, bool selectAll)
 {
 	if (target == FocusAddress)
 	{
-		if (g.focus != FocusAddress) g.address = g.path;
+		if (g.focus != FocusAddress) g.address = DisplayPath(g.path);
 		g.addressCaret = (int)g.address.size();
 		g.addressAnchor = selectAll ? 0 : g.addressCaret;
+		// 进入编辑态先从头显示整条路径，插入符还没动过，不许挪字。
+		g.addressTextScroll = 0;
+		g.addressTextScrollCaret = g.addressCaret;
 	}
 	else if (target == FocusSearch)
 	{
@@ -495,7 +498,9 @@ static int EditCaretAtPoint(POINT pt)
 		return 0;
 	}
 	HGDIOBJ oldFont = SelectObject(dc, g.fontUi);
-	int x = pt.x - text.left + (g.focus == FocusInline ? InlineScroll(dc, text) : 0);
+	int x = pt.x - text.left;
+	if (g.focus == FocusInline) x += InlineScroll(dc, text);
+	else if (g.focus == FocusAddress) x += AddressTextScroll(dc, text);
 	int width = 0;
 	int result = (int)buffer->size();
 	for (int i = 0; i < (int)buffer->size(); ++i)
@@ -539,6 +544,19 @@ void EditMouseMove(POINT pt)
 	if (!g.editDragging) return;
 	int* caret = EditCaretPtr();
 	if (!caret) return;
+	if (g.focus == FocusAddress)
+	{
+		// 拖选时字钉住不动，只有指针贴到编辑框左右边才一格一格地把视角挪过去。
+		RECT text = EditTextRect();
+		int step = S(16);
+		int edge = S(6);
+		int scroll = g.addressTextScroll;
+		if (pt.x > text.right - edge) scroll += step;
+		else if (pt.x < text.left + edge) scroll -= step;
+		if (scroll < 0) scroll = 0;
+		g.addressTextScroll = scroll;
+		g.addressTextScrollCaret = -1;
+	}
 	*caret = EditCaretAtPoint(pt);
 	g.caretOn = true;
 	if (g.hwnd) InvalidateAll();

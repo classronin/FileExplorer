@@ -23,7 +23,9 @@ constexpr int kPngType = 1; // digikam DatabaseThumbnail::PNG
 // 那些"小图占大坑"的行同样不能再用。
 // 代次 4：旧版本对文件夹也接受"缓存里只有 48"的小图并按 96 存下，
 // 大图标视图因此永远拿不到 96 的预览；这批行一起作废。
-constexpr int kThumbGeneration = 4;
+// 代次 5：装了第三方缩略图扩展（Icaros 接管 .webp 等）之后，旧版本在
+// "Shell 只给图标"时写下的行不再可信；一并作废，让它们按新扩展重抽一次。
+constexpr int kThumbGeneration = 5;
 
 std::mutex gDbMutex;
 sqlite3* gDb = nullptr;

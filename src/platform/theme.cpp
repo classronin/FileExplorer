@@ -111,7 +111,7 @@ void ApplyFonts()
 }
 
 void DrawComposition(HDC dc, const RECT& rect, const std::wstring& base, int caret,
-	const std::wstring& composition, HFONT font)
+	const std::wstring& composition, HFONT font, int scroll)
 {
 	if (composition.empty()) return;
 	if (caret < 0) caret = 0;
@@ -125,8 +125,9 @@ void DrawComposition(HDC dc, const RECT& rect, const std::wstring& base, int car
 	GetTextExtentPoint32W(dc, composition.c_str(), (int)composition.size(), &extent);
 	SelectObject(dc, old);
 
-	int x = rect.left + prefix.cx;
+	int x = rect.left + prefix.cx - scroll;
 	if (x > rect.right - S(10)) x = rect.right - S(10);
+	if (x < rect.left) x = rect.left;
 	RECT box{ x, rect.top, x + extent.cx + S(2), rect.bottom };
 	Text(dc, composition, box, g.cAccent, font, DT_SINGLELINE | DT_VCENTER | DT_NOCLIP);
 	Fill(dc, RECT{ x, box.bottom - S(4), x + extent.cx, box.bottom - S(3) }, g.cAccent);

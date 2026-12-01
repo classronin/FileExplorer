@@ -306,6 +306,12 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
 
 	case WM_CAPTURECHANGED:
 		FrameCancelResize();
+		// 捕获被人抢走（点了别的窗口、弹了系统对话框）＝这次按下不算数。
+		if (g.pressToolbar >= 0)
+		{
+			g.pressToolbar = -1;
+			InvalidateAll();
+		}
 		if (g.detailsResizeColumn >= 0)
 		{
 			g.detailsResizeColumn = -1;
@@ -453,6 +459,15 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
 				EditSelectAll();
 				return 0;
 			}
+		}
+		// 快速连点时第二下是 WM_LBUTTONDBLCLK，不走 WM_LBUTTONDOWN：
+		// 工具栏按钮在这里补一次"按下"，抬手才会执行，否则连点的第二下会丢。
+		int tool = ToolbarButtonAt(pt);
+		if (tool >= 0)
+		{
+			g.pressToolbar = tool;
+			InvalidateAll();
+			return 0;
 		}
 		int visibleIndex = ItemAt(pt);
 		if (visibleIndex >= 0)

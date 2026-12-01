@@ -114,7 +114,7 @@ bool MakeThumb(const std::wstring& path, int size, ThumbPayload& payload)
 {
 	payload.iconFallback = false;
 	IShellItem* item = nullptr;
-	if (FAILED(SHCreateItemFromParsingName(ApiPath(path).c_str(), nullptr, IID_PPV_ARGS(&item))) || !item)
+	if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item))) || !item)
 		return false;
 
 	UINT request = (UINT)std::clamp(size, 16, kThumbMaxSize);
@@ -145,17 +145,28 @@ bool MakeThumb(const std::wstring& path, int size, ThumbPayload& payload)
 	}
 
 	IShellItemImageFactory* factory = nullptr;
-	hr = SHCreateItemFromParsingName(ApiPath(path).c_str(), nullptr, IID_PPV_ARGS(&factory));
+	hr = SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&factory));
 	item->Release();
 	if (FAILED(hr) || !factory) return false;
 
 	SIZE iconRequest{ (LONG)request, (LONG)request };
 	HBITMAP bitmap = nullptr;
-	hr = factory->GetImage(iconRequest, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &bitmap);
+	// 先要真图：系统缩略图缓存在超长路径/冷缓存上偶尔不给（GetThumbnail 返回失败），
+	// 但同一个文件用图像工厂还能直接解出来。这里不再一上手就 ICONONLY，
+	// 否则明明有图也会退回成图标（第 97 条）。
+	hr = factory->GetImage(iconRequest, SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK, &bitmap);
+	if (FAILED(hr) || !bitmap)
+	{
+		bitmap = nullptr;
+		hr = factory->GetImage(iconRequest, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &bitmap);
+		if (FAILED(hr) || !bitmap)
+		{
+			factory->Release();
+			return false;
+		}
+		payload.iconFallback = true;
+	}
 	factory->Release();
-	if (FAILED(hr) || !bitmap) return false;
-
-	payload.iconFallback = true;
 	return BitmapToPayload(bitmap, path, size, payload);
 }
 
@@ -165,7 +176,7 @@ bool MakeThumbCachedOnly(const std::wstring& path, int size, ThumbPayload& paylo
 {
 	payload.iconFallback = false;
 	IShellItem* item = nullptr;
-	if (FAILED(SHCreateItemFromParsingName(ApiPath(path).c_str(), nullptr, IID_PPV_ARGS(&item))) || !item)
+	if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item))) || !item)
 		return false;
 
 	IThumbnailCache* cache = nullptr;
@@ -206,7 +217,7 @@ bool MakeThumbCachedOnly(const std::wstring& path, int size, ThumbPayload& paylo
 bool MakeThumbForced(const std::wstring& path, int size, ThumbPayload& payload)
 {
 	IShellItem* item = nullptr;
-	if (FAILED(SHCreateItemFromParsingName(ApiPath(path).c_str(), nullptr, IID_PPV_ARGS(&item))) || !item)
+	if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item))) || !item)
 		return MakeThumb(path, size, payload);
 
 	IThumbnailCache* cache = nullptr;

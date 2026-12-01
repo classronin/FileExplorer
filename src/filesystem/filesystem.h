@@ -6,7 +6,12 @@ bool PathExists(const std::wstring& path);
 bool IsDirectory(const std::wstring& path);
 // 交给 Win32 文件 API 之前过一遍：绝对路径统一加 \\?\ 前缀，长路径才打得开。
 std::wstring ApiPath(const std::wstring& path);
+// ApiPath 的反向操作：输入侧剥掉 \\?\ / \\?\UNC\ / \\.\，界面上不留前缀。
+std::wstring StripApiPrefix(const std::wstring& path);
 std::wstring NormalizeDir(const std::wstring& input);
+// 只给地址栏显示用：>= MAX_PATH 的长路径退化成 8.3 短名（和资源管理器一致）。
+// 返回结果绝不能拿去调文件 API，也不能写进 g.path。
+std::wstring DisplayPath(const std::wstring& path);
 std::wstring ParentOf(const std::wstring& path);
 std::wstring LeafLabel(const std::wstring& path);
 std::wstring JoinPath(const std::wstring& dir, const std::wstring& name);
@@ -111,12 +116,26 @@ void ThumbCacheInvalidate(const std::wstring& path);
 void ComputeThumbContent(const std::vector<uint32_t>& pixels, int width, int height,
 	int& x, int& y, int& w, int& h);
 
+// 目录身份：卷序列号 + 128 位文件 id（GetFileInformationByHandleEx(FileIdInfo)）。
+// 改名、移动都不改这两个值，所以它能回答"这是不是同一个目录"。
+// 一次导航里只取一次，快照与视图两条查询共用，别让每次导航多开一个句柄。
+struct DirIdentity
+{
+	bool ok = false;
+	uint64_t volume = 0;
+	uint8_t id[16] = {};
+};
+DirIdentity QueryDirIdentity(const std::wstring& path);
+
 bool DirCacheLoad(const std::wstring& path, std::vector<Entry>& entries);
+bool DirCacheLoad(const std::wstring& path, const DirIdentity& identity, std::vector<Entry>& entries);
 bool DirCacheStore(const std::wstring& path, const std::vector<Entry>& entries);
 void DirCacheInvalidate(const std::wstring& path);
 void DirCacheClearAll();
 bool DirViewLoad(const std::wstring& path, int& view);
+bool DirViewLoad(const std::wstring& path, const DirIdentity& identity, int& view);
 void DirViewStore(const std::wstring& path, int view);
+void DirViewStore(const std::wstring& path, int view, const DirIdentity& identity);
 void DirCacheClose();
 
 int CachedIconIndex(const Entry& entry, bool large);

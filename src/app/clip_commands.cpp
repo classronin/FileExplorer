@@ -133,6 +133,13 @@ void PasteClipboard()
 			g.clipVersion += 1;
 		}
 		// 用户在“名称相同”等对话框点取消时，未发生任何文件变化，不重扫列表。
+		// 已经落盘的那部分仍然要选中——取消只取消剩下的。
+		g.pasteSelectArmed = changed;
+		g.pasteSelectPaths.clear();
+		for (size_t i = 0; i < destinations.size(); ++i)
+		{
+			if (PathExists(destinations[i])) g.pasteSelectPaths.push_back(destinations[i]);
+		}
 		if (changed) Refresh(false, true, true);
 		SetStatus(cut ? L"已取消移动" : L"已取消复制");
 		return;
@@ -148,6 +155,16 @@ void PasteClipboard()
 		g.clip.clear();
 		g.cut = false;
 		g.clipVersion += 1;
+	}
+	// 先置标记再 Refresh：扫描是异步的，标记必须在结果回来之前就位。
+	// 只置标记，不在这里猜目标名——真正选中在 worker_scan.cpp 按"新增项"做，
+	// 这样重名被 Shell 改成"文件 (2).ext"也能选中。
+	g.pasteSelectArmed = (changed || ok);
+	g.pasteSelectPaths.clear();
+	for (size_t i = 0; i < destinations.size(); ++i)
+	{
+		// 覆盖粘贴（同名替换）不会产生"新增项"，用目标路径兜底，保证也被选中。
+		if (PathExists(destinations[i])) g.pasteSelectPaths.push_back(destinations[i]);
 	}
 	if (changed || ok) Refresh(false, true, true);
 	if (ok) SetStatus(cut ? L"已移动" : L"已复制");

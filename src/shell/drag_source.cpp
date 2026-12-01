@@ -115,7 +115,7 @@ static HBITMAP AttachDragImage(IDataObject* data, HWND hwnd, const std::wstring&
 {
 	(void)hwnd;
 	SHFILEINFOW info{};
-	if (!SHGetFileInfoW(ApiPath(path).c_str(), 0, &info, sizeof(info), SHGFI_ICON | SHGFI_LARGEICON) || !info.hIcon)
+	if (!SHGetFileInfoW(path.c_str(), 0, &info, sizeof(info), SHGFI_ICON | SHGFI_LARGEICON) || !info.hIcon)
 		return nullptr;
 
 	int width = 0;
