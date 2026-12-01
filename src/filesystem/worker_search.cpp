@@ -1,4 +1,4 @@
-﻿#include "filesystem/filesystem.h"
+#include "filesystem/filesystem.h"
 #include "ui/pane.h"
 #include "filesystem/worker_internal.h"
 #include "platform/platform.h"
@@ -43,7 +43,7 @@ void SearchDirectoryTree(const std::wstring& dir, const std::wstring& needle,
 
 		if (item.isDir)
 		{
-			DWORD attrs = GetFileAttributesW(item.path.c_str());
+			DWORD attrs = GetFileAttributesW(ApiPath(item.path).c_str());
 			if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
 				SearchDirectoryTree(item.path, needle, relative, out, depth + 1);
 		}

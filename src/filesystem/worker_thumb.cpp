@@ -114,7 +114,7 @@ bool MakeThumb(const std::wstring& path, int size, ThumbPayload& payload)
 {
 	payload.iconFallback = false;
 	IShellItem* item = nullptr;
-	if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item))) || !item)
+	if (FAILED(SHCreateItemFromParsingName(ApiPath(path).c_str(), nullptr, IID_PPV_ARGS(&item))) || !item)
 		return false;
 
 	UINT request = (UINT)std::clamp(size, 16, kThumbMaxSize);
@@ -145,7 +145,7 @@ bool MakeThumb(const std::wstring& path, int size, ThumbPayload& payload)
 	}
 
 	IShellItemImageFactory* factory = nullptr;
-	hr = SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&factory));
+	hr = SHCreateItemFromParsingName(ApiPath(path).c_str(), nullptr, IID_PPV_ARGS(&factory));
 	item->Release();
 	if (FAILED(hr) || !factory) return false;
 
@@ -165,7 +165,7 @@ bool MakeThumbCachedOnly(const std::wstring& path, int size, ThumbPayload& paylo
 {
 	payload.iconFallback = false;
 	IShellItem* item = nullptr;
-	if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item))) || !item)
+	if (FAILED(SHCreateItemFromParsingName(ApiPath(path).c_str(), nullptr, IID_PPV_ARGS(&item))) || !item)
 		return false;
 
 	IThumbnailCache* cache = nullptr;
@@ -206,7 +206,7 @@ bool MakeThumbCachedOnly(const std::wstring& path, int size, ThumbPayload& paylo
 bool MakeThumbForced(const std::wstring& path, int size, ThumbPayload& payload)
 {
 	IShellItem* item = nullptr;
-	if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item))) || !item)
+	if (FAILED(SHCreateItemFromParsingName(ApiPath(path).c_str(), nullptr, IID_PPV_ARGS(&item))) || !item)
 		return MakeThumb(path, size, payload);
 
 	IThumbnailCache* cache = nullptr;

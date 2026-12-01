@@ -1,4 +1,5 @@
 #include "platform/platform.h"
+#include "filesystem/filesystem.h"
 
 #include <shlobj.h>
 
@@ -74,7 +75,7 @@ void DirectoryWatchLoop()
 		}
 		if (path.empty()) continue;
 
-		HANDLE directory = CreateFileW(path.c_str(), FILE_LIST_DIRECTORY,
+		HANDLE directory = CreateFileW(ApiPath(path).c_str(), FILE_LIST_DIRECTORY,
 			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
 			OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
 		if (directory == INVALID_HANDLE_VALUE)

@@ -807,7 +807,7 @@ static void OpenAddressEntry(int index)
 	Entry entry = panel.addressEntries[index];
 	ClosePanels();
 	if (entry.isDir) NavigateTo(entry.path, true);
-	else ShellExecuteW(g.hwnd, L"open", entry.path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+	else OpenPathShell(entry.path);
 }
 
 void AddressMouseMove(POINT pt)

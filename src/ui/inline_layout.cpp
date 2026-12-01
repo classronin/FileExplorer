@@ -24,7 +24,7 @@ std::wstring NextNewFolderName()
 	// 一次枚举目录建名称集合，不在循环里反复调 PathExists（最坏十万次系统调用）。
 	std::unordered_set<std::wstring> existing;
 	WIN32_FIND_DATAW data{};
-	std::wstring pattern = JoinPath(g.path, L"*");
+	std::wstring pattern = ApiPath(JoinPath(g.path, L"*"));
 	HANDLE find = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &data,
 		FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
 	if (find == INVALID_HANDLE_VALUE)

@@ -259,7 +259,7 @@ sqlite3_int64 UnixMsFromFileTime(const FILETIME& ft)
 bool SnapshotStillValid(const std::wstring& path, sqlite3_int64 updated)
 {
 	WIN32_FILE_ATTRIBUTE_DATA data{};
-	if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return false;
+	if (!GetFileAttributesExW(ApiPath(path).c_str(), GetFileExInfoStandard, &data)) return false;
 	if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) return false;
 	return UnixMsFromFileTime(data.ftLastWriteTime) <= updated + kSnapshotSlackMs;
 }

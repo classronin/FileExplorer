@@ -4,6 +4,8 @@
 std::wstring Trim(const std::wstring& value);
 bool PathExists(const std::wstring& path);
 bool IsDirectory(const std::wstring& path);
+// 交给 Win32 文件 API 之前过一遍：绝对路径统一加 \\?\ 前缀，长路径才打得开。
+std::wstring ApiPath(const std::wstring& path);
 std::wstring NormalizeDir(const std::wstring& input);
 std::wstring ParentOf(const std::wstring& path);
 std::wstring LeafLabel(const std::wstring& path);

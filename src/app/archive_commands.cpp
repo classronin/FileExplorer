@@ -1,5 +1,6 @@
 #include "app/app.h"
 #include "core/model.h"
+#include "filesystem/filesystem.h"
 #include "platform/platform.h"
 #include "navigation/navigation.h"
 
@@ -26,7 +27,7 @@ namespace
 bool IsFile(const std::wstring& path)
 {
 	if (path.empty()) return false;
-	DWORD attr = GetFileAttributesW(path.c_str());
+	DWORD attr = GetFileAttributesW(ApiPath(path).c_str());
 	return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
 }
 

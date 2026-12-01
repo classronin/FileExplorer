@@ -17,7 +17,7 @@
 // 只有带 FILE_ATTRIBUTE_REPARSE_POINT 的条目才会走到这里，开销可忽略。
 static bool IsLinkReparse(const std::wstring& path)
 {
-	HANDLE handle = CreateFileW(path.c_str(), 0,
+	HANDLE handle = CreateFileW(ApiPath(path).c_str(), 0,
 		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
 		FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
 	if (handle == INVALID_HANDLE_VALUE) return false;
@@ -48,16 +48,32 @@ std::wstring Trim(const std::wstring& value)
 	return value.substr(first, last - first);
 }
 
+// Win32 文件 API（FindFirstFileEx / GetFileAttributes / CreateFile / MoveFile …）
+// 在路径超过 MAX_PATH 且没有 \\?\ 前缀时直接失败，错误码还是"找不到路径"，
+// 最容易误判成目录不存在。凡是把路径交给系统的地方都过一次这里。
+// 注意只加前缀、不做规范化：前缀一旦加上，系统就不再解析 "." ".." 和短名。
+std::wstring ApiPath(const std::wstring& path)
+{
+	// 只有确实顶到 MAX_PATH 才加前缀：前缀一加，系统就不再解析 "." ".."，
+	// 短路径维持原样，避免把本来正常的调用一起改掉。
+	if (path.size() < MAX_PATH) return path;
+	if (path.compare(0, 4, L"\\\\?\\") == 0) return path;
+	if (path.compare(0, 4, L"\\\\.\\") == 0) return path;
+	if (path[0] == L'\\' && path[1] == L'\\') return L"\\\\?\\UNC\\" + path.substr(2);
+	if (path.size() >= 2 && path[1] == L':') return L"\\\\?\\" + path;
+	return path;
+}
+
 bool PathExists(const std::wstring& path)
 {
 	if (path.empty()) return false;
-	return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+	return GetFileAttributesW(ApiPath(path).c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 
 bool IsDirectory(const std::wstring& path)
 {
 	if (path.empty()) return false;
-	DWORD attributes = GetFileAttributesW(path.c_str());
+	DWORD attributes = GetFileAttributesW(ApiPath(path).c_str());
 	return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
 
@@ -90,9 +106,11 @@ std::wstring NormalizeDir(const std::wstring& input)
 		candidate = JoinPath(g.path, value);
 	}
 
-	wchar_t full[32767] = {};
-	DWORD length = GetFullPathNameW(candidate.c_str(), 32767, full, nullptr);
-	if (!length || length >= 32767) return std::wstring();
+	wchar_t full[32768] = {};
+	// 实测：311 字符的路径 GetFullPathNameW 照常返回，不需要 \\?\。
+	// 真正卡住"打不开"的是下面的 GetFileAttributesW（裸路径 >259 字符一律失败）。
+	DWORD length = GetFullPathNameW(candidate.c_str(), 32768, full, nullptr);
+	if (!length || length >= 32768) return std::wstring();
 	std::wstring result(full, length);
 
 	while (result.size() > 3 && (result.back() == L'\\' || result.back() == L'/')) result.pop_back();
@@ -325,6 +343,7 @@ std::vector<Entry> ScanDirectory(const std::wstring& path)
 	std::wstring pattern = path;
 	if (pattern.back() != L'\\') pattern.push_back(L'\\');
 	pattern += L"*";
+	pattern = ApiPath(pattern);
 
 	WIN32_FIND_DATAW data{};
 	HANDLE find = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &data, FindExSearchNameMatch,

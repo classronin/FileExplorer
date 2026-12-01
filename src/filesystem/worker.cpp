@@ -455,7 +455,7 @@ void ApplyChildThumbChanges(const std::vector<std::wstring>& paths)
 	for (const std::wstring& path : paths)
 	{
 		WIN32_FILE_ATTRIBUTE_DATA info{};
-		if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info)) continue;
+		if (!GetFileAttributesExW(ApiPath(path).c_str(), GetFileExInfoStandard, &info)) continue;
 		uint64_t size = ((uint64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow;
 
 		// 通知 Shell 该条目已变，让系统的 thumbcache 丢掉旧预览；

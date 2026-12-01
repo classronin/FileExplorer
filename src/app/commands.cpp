@@ -178,17 +178,8 @@ void RunCommand(int command)
 		ShowProperties();
 		break;
 	case CmdFolderProps:
-	{
-		SHELLEXECUTEINFOW info{};
-		info.cbSize = sizeof(info);
-		info.fMask = SEE_MASK_INVOKEIDLIST;
-		info.hwnd = g.hwnd;
-		info.lpVerb = L"properties";
-		info.lpFile = g.path.c_str();
-		info.nShow = SW_SHOWNORMAL;
-		ShellExecuteExW(&info);
+		ShowPropertiesForPath(g.path);
 		break;
-	}
 	case CmdSelectAll:
 		SelectAll();
 		if (g.hwnd) InvalidateAll();
@@ -222,7 +213,7 @@ void RunCommand(int command)
 static bool LooksLikeBareUrl(const std::wstring& text)
 {
 	if (text.empty() || text.size() > 2048) return false;
-	if (GetFileAttributesW(text.c_str()) != INVALID_FILE_ATTRIBUTES) return false;
+	if (GetFileAttributesW(ApiPath(text).c_str()) != INVALID_FILE_ATTRIBUTES) return false;
 
 	bool hasDot = false;
 	for (size_t i = 0; i < text.size(); ++i)

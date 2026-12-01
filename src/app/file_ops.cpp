@@ -9,6 +9,8 @@
 
 #include <windowsx.h>
 #include <sddl.h>
+#include <shlobj.h>
+#include <shobjidl.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -119,7 +121,7 @@ static std::wstring CurrentUserSid()
 
 static bool ReadRecycleInfo(const std::wstring& infoPath, std::wstring& originalPath)
 {
-	HANDLE file = CreateFileW(infoPath.c_str(), GENERIC_READ,
+	HANDLE file = CreateFileW(ApiPath(infoPath).c_str(), GENERIC_READ,
 		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
 		nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (file == INVALID_HANDLE_VALUE) return false;
@@ -202,10 +204,10 @@ static bool RestoreRecycleCopy(const std::wstring& originalPath)
 	std::wstring dataPath;
 	if (!FindRecycleCopy(originalPath, infoPath, dataPath)) return false;
 	if (PathExists(originalPath)) return false;
-	if (!MoveFileW(dataPath.c_str(), originalPath.c_str())) return false;
+	if (!MoveFileW(ApiPath(dataPath).c_str(), ApiPath(originalPath).c_str())) return false;
 
 	// $I 只是回收站元数据；$R 移回原位后同步清掉，避免留下孤立记录。
-	DeleteFileW(infoPath.c_str());
+	DeleteFileW(ApiPath(infoPath).c_str());
 	return true;
 }
 
@@ -258,10 +260,62 @@ static void RemoveDeletedFromView(const std::vector<std::wstring>& deleted)
 	if (g.hwnd) InvalidateAll();
 }
 
+// SHFileOperationW 不支持超过 MAX_PATH 的路径（文档要求这类场景改用 IFileOperation）。
+// 长路径走这里：FOF_* 标志同义，逐条下发给 Shell，回收站 / 撤销语义不变。
+static bool ShellFileOpLong(UINT function, const std::vector<std::wstring>& paths,
+	const std::wstring& destination, FILEOP_FLAGS extraFlags, bool* aborted)
+{
+	IFileOperation* op = nullptr;
+	if (FAILED(CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&op))) || !op)
+		return false;
+	op->SetOperationFlags(FOF_ALLOWUNDO | FOF_WANTNUKEWARNING | extraFlags);
+
+	bool ok = true;
+	IShellItem* target = nullptr;
+	if (function != FO_DELETE && !destination.empty())
+	{
+		if (FAILED(SHCreateItemFromParsingName(ApiPath(destination).c_str(), nullptr,
+			IID_PPV_ARGS(&target))))
+			ok = false;
+	}
+	for (size_t i = 0; ok && i < paths.size(); ++i)
+	{
+		IShellItem* item = nullptr;
+		if (FAILED(SHCreateItemFromParsingName(ApiPath(paths[i]).c_str(), nullptr,
+			IID_PPV_ARGS(&item))))
+		{
+			ok = false;
+			break;
+		}
+		HRESULT hr = E_FAIL;
+		if (function == FO_DELETE) hr = op->DeleteItem(item, nullptr);
+		else if (target && function == FO_MOVE) hr = op->MoveItem(item, target, nullptr, nullptr);
+		else if (target) hr = op->CopyItem(item, target, nullptr, nullptr);
+		item->Release();
+		if (FAILED(hr)) ok = false;
+	}
+	if (target) target->Release();
+
+	BOOL anyAborted = FALSE;
+	if (ok) ok = SUCCEEDED(op->PerformOperations());
+	if (ok) op->GetAnyOperationsAborted(&anyAborted);
+	op->Release();
+	if (aborted) *aborted = anyAborted != FALSE;
+	return ok && !anyAborted;
+}
+
 bool ShellFileOp(UINT function, const std::vector<std::wstring>& paths, const std::wstring& destination,
 	FILEOP_FLAGS extraFlags, bool* aborted)
 {
 	if (paths.empty()) return false;
+
+	// 只要有一条（或目标目录）超过 MAX_PATH，SHFileOperation 必定失败。
+	bool tooLong = destination.size() >= MAX_PATH;
+	for (const std::wstring& path : paths)
+	{
+		if (path.size() >= MAX_PATH) tooLong = true;
+	}
+	if (tooLong) return ShellFileOpLong(function, paths, destination, extraFlags, aborted);
 
 	std::wstring from;
 	for (const std::wstring& path : paths)
@@ -298,6 +352,43 @@ bool ShellFileOp(UINT function, const std::vector<std::wstring>& paths, const st
 //  Commands
 // ---------------------------------------------------------------------------
 
+// ShellExecute 走的是老接口，长路径它不认；换成 Shell 条目执行动词，
+// 和资源管理器双击 / 右键"属性"是同一条路（条目按 shell 命名空间解析，不受 MAX_PATH 限制）。
+// CMINVOKECOMMANDINFO 的 lpVerb 是 ANSI 字符串，动词只能是 "open" / "properties" 这类 ASCII。
+static bool InvokeShellVerb(const std::wstring& path, const char* verb)
+{
+	IShellItem* item = nullptr;
+	if (FAILED(SHCreateItemFromParsingName(ApiPath(path).c_str(), nullptr, IID_PPV_ARGS(&item))) || !item)
+		return false;
+	bool ok = false;
+	IContextMenu* menu = nullptr;
+	if (SUCCEEDED(item->BindToHandler(nullptr, BHID_SFUIObject, IID_PPV_ARGS(&menu))) && menu)
+	{
+		CMINVOKECOMMANDINFO info{};
+		info.cbSize = sizeof(info);
+		info.hwnd = g.hwnd;
+		info.lpVerb = verb;
+		info.nShow = SW_SHOWNORMAL;
+		ok = SUCCEEDED(menu->InvokeCommand(&info));
+		menu->Release();
+	}
+	item->Release();
+	return ok;
+}
+
+void OpenPathShell(const std::wstring& path)
+{
+	if (path.empty()) return;
+	auto invoked = [](const std::wstring& target)
+	{
+		return (INT_PTR)ShellExecuteW(g.hwnd, L"open", target.c_str(), nullptr, nullptr,
+			SW_SHOWNORMAL) > 32;
+	};
+	if (invoked(path)) return;
+	if (path.size() >= MAX_PATH && invoked(ApiPath(path))) return;
+	if (!InvokeShellVerb(path, "open")) SetStatus(L"打开失败", true);
+}
+
 void OpenEntry(int entryIndex)
 {
 	if (entryIndex < 0 || entryIndex >= (int)g.entries.size()) return;
@@ -307,7 +398,7 @@ void OpenEntry(int entryIndex)
 		NavigateTo(entry.path, true);
 		return;
 	}
-	ShellExecuteW(g.hwnd, L"open", entry.path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+	OpenPathShell(entry.path);
 }
 
 bool DropPathsIntoFolder(const std::vector<std::wstring>& paths, const std::wstring& folder, bool move)
@@ -392,13 +483,24 @@ void ShowProperties()
 	int entryIndex = g.lead;
 	if (entryIndex < 0 && !g.entries.empty()) entryIndex = 0;
 	if (entryIndex < 0 || entryIndex >= (int)g.entries.size()) return;
+	ShowPropertiesForPath(g.entries[entryIndex].path);
+}
+
+void ShowPropertiesForPath(const std::wstring& path)
+{
+	if (path.empty()) return;
+	if (path.size() >= MAX_PATH)
+	{
+		if (!InvokeShellVerb(path, "properties")) SetStatus(L"打开属性失败", true);
+		return;
+	}
 
 	SHELLEXECUTEINFOW info{};
 	info.cbSize = sizeof(info);
 	info.fMask = SEE_MASK_INVOKEIDLIST;
 	info.hwnd = g.hwnd;
 	info.lpVerb = L"properties";
-	info.lpFile = g.entries[entryIndex].path.c_str();
+	info.lpFile = path.c_str();
 	info.nShow = SW_SHOWNORMAL;
 	ShellExecuteExW(&info);
 }
@@ -460,7 +562,7 @@ bool DoRename(int entryIndex, const std::wstring& newName)
 		SetStatus(L"同名项目已存在", true);
 		return false;
 	}
-	if (!MoveFileW(entry.path.c_str(), target.c_str()))
+	if (!MoveFileW(ApiPath(entry.path).c_str(), ApiPath(target).c_str()))
 	{
 		SetStatus(L"重命名失败", true);
 		return false;
@@ -485,7 +587,7 @@ bool DoNewFolder(const std::wstring& name)
 		SetStatus(L"同名项目已存在", true);
 		return false;
 	}
-	if (!CreateDirectoryW(target.c_str(), nullptr))
+	if (!CreateDirectoryW(ApiPath(target).c_str(), nullptr))
 	{
 		SetStatus(L"新建目录失败", true);
 		return false;
@@ -533,9 +635,9 @@ void UndoLast()
 	if (op.kind == 1 || op.kind == 3)
 	{
 		movedDirectory = IsDirectory(op.b);
-		ok = MoveFileW(op.b.c_str(), op.a.c_str()) != FALSE;
+		ok = MoveFileW(ApiPath(op.b).c_str(), ApiPath(op.a).c_str()) != FALSE;
 	}
-	else if (op.kind == 2) ok = RemoveDirectoryW(op.a.c_str()) != FALSE;
+	else if (op.kind == 2) ok = RemoveDirectoryW(ApiPath(op.a).c_str()) != FALSE;
 	else if (op.kind == 4)
 	{
 		std::vector<std::wstring> failed;
@@ -592,9 +694,9 @@ void RedoLast()
 	if (op.kind == 1 || op.kind == 3)
 	{
 		movedDirectory = IsDirectory(op.a);
-		ok = MoveFileW(op.a.c_str(), op.b.c_str()) != FALSE;
+		ok = MoveFileW(ApiPath(op.a).c_str(), ApiPath(op.b).c_str()) != FALSE;
 	}
-	else if (op.kind == 2) ok = CreateDirectoryW(op.a.c_str(), nullptr) != FALSE;
+	else if (op.kind == 2) ok = CreateDirectoryW(ApiPath(op.a).c_str(), nullptr) != FALSE;
 	else if (op.kind == 4)
 	{
 		std::vector<std::wstring> existing;

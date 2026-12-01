@@ -147,7 +147,7 @@ bool OpenLocked()
 sqlite3_int64 FileBytes(const std::wstring& path)
 {
 	WIN32_FILE_ATTRIBUTE_DATA data{};
-	if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return 0;
+	if (!GetFileAttributesExW(ApiPath(path).c_str(), GetFileExInfoStandard, &data)) return 0;
 	ULARGE_INTEGER size{};
 	size.LowPart = data.nFileSizeLow;
 	size.HighPart = data.nFileSizeHigh;

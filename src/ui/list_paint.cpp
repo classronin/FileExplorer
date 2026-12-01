@@ -80,7 +80,7 @@ static HICON CachedPathIcon(const std::wstring& path, int px, bool large)
 	SHFILEINFOW info{};
 	UINT flags = SHGFI_ICON | (large ? SHGFI_LARGEICON : SHGFI_SMALLICON);
 	HICON icon = nullptr;
-	if (SHGetFileInfoW(path.c_str(), 0, &info, sizeof(info), flags)) icon = info.hIcon;
+	if (SHGetFileInfoW(ApiPath(path).c_str(), 0, &info, sizeof(info), flags)) icon = info.hIcon;
 	if (cache.size() > 256)
 	{
 		for (auto& item : cache)
@@ -100,7 +100,7 @@ static int CachedPathIconIndex(const std::wstring& path)
 
 	SHFILEINFOW info{};
 	int index = -1;
-	if (SHGetFileInfoW(path.c_str(), 0, &info, sizeof(info), SHGFI_SYSICONINDEX)) index = info.iIcon;
+	if (SHGetFileInfoW(ApiPath(path).c_str(), 0, &info, sizeof(info), SHGFI_SYSICONINDEX)) index = info.iIcon;
 	if (cache.size() > 512) cache.clear();
 	cache[path] = index;
 	return index;

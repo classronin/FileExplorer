@@ -111,7 +111,7 @@ bool DirStamp(const std::wstring& path, uint64_t& stamp)
 {
 	stamp = 0;
 	WIN32_FILE_ATTRIBUTE_DATA data{};
-	if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return false;
+	if (!GetFileAttributesExW(ApiPath(path).c_str(), GetFileExInfoStandard, &data)) return false;
 	stamp = FileTimeValue(data.ftLastWriteTime);
 	return true;
 }
@@ -293,6 +293,7 @@ bool SumDir(WalkState& state, const std::wstring& dir, uint64_t stamp, int depth
 	std::wstring pattern = dir;
 	if (!pattern.empty() && pattern.back() != L'\\') pattern.push_back(L'\\');
 	pattern += L'*';
+	pattern = ApiPath(pattern);
 
 	WIN32_FIND_DATAW data{};
 	HANDLE find = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &data,

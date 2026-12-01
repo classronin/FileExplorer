@@ -3,6 +3,11 @@
 
 void RunCommand(int command);
 void OpenEntry(int entryIndex);
+// 用 Shell 打开一条路径（文件/文件夹通用）：短路径照旧走 ShellExecuteW，
+// 长路径由 file_ops.cpp 内部换乘 Shell 条目的默认动词。
+void OpenPathShell(const std::wstring& path);
+// 打开某条路径的"属性"对话框；长路径换乘 Shell 条目，短路径仍走 ShellExecuteEx。
+void ShowPropertiesForPath(const std::wstring& path);
 void SubmitAddress();
 void DeleteSelection();
 void DeletePathsToRecycle(const std::vector<std::wstring>& paths);
