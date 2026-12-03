@@ -59,7 +59,6 @@ std::wstring IniValue(const std::wstring& text, const std::wstring& section,
 uint64_t NowMs();
 std::wstring GetClipboardText();
 void SetClipboardText(const std::wstring& text);
-bool ShellConfirmRecycleDelete();
 
 bool StartShellChangeWatch(HWND hwnd, UINT message);
 void StopShellChangeWatch();
@@ -70,6 +69,14 @@ void StopDirectoryWatch();
 void WatchDirectory(const std::wstring& path);
 // 取走「子目录发生变化」的路径列表（目录缩略图需要作废）。
 std::vector<std::wstring> TakeChangedChildPaths();
+
+// 当前用户的 SID 文本（回收站目录名）；取不到就是空串。
+std::wstring CurrentUserSidText();
+// 自己把项移进回收站：在 X:\$Recycle.Bin\<SID>\ 里写 $I 记录、把项改名成 $R。
+// 只在确定安全时做（见 recycle_bin.cpp 顶部那张判据表），其余放进 fallback 交回 Windows。
+// 只在后台线程调用：它要遍历目录算大小，也别在 UI 线程上碰壳的容量查询。
+void FastRecyclePaths(const std::vector<std::wstring>& paths,
+	std::vector<std::wstring>& recycled, std::vector<std::wstring>& fallback);
 
 struct PaintSurface
 {

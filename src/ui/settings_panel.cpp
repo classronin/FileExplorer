@@ -338,7 +338,8 @@ void SettingsMouseMove(POINT pt)
 				if (PtInRect(&box, pt)) panel.hoverControl = MediaPillControl(which, index);
 			}
 		}
-		if (PtInRect(&PanelCloseRect(panel.rect), pt)) panel.hoverControl = 100;
+		RECT closeRect = PanelCloseRect(panel.rect);
+		if (PtInRect(&closeRect, pt)) panel.hoverControl = 100;
 	}
 }
 

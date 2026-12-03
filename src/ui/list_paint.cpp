@@ -10,7 +10,7 @@
 #include <cwctype>
 #include <unordered_map>
 #include <unordered_set>
-static void DrawIconLabel(HDC dc, const std::wstring& text, const RECT& name)
+void DrawIconLabel(HDC dc, const std::wstring& text, const RECT& name)
 {
 	int lineHeight = IconLabelLineHeight(dc);
 	int maxLines = IconLabelLines();
@@ -196,7 +196,7 @@ static std::vector<uint32_t> ResampleSquare(const uint32_t* source, int sourceW,
 
 				double a = 0;
 				double r = 0;
-				double g = 0;
+				double greenCh = 0;
 				double b = 0;
 				int count = 0;
 				for (int sy = y0; sy < y1; ++sy)
@@ -206,7 +206,7 @@ static std::vector<uint32_t> ResampleSquare(const uint32_t* source, int sourceW,
 						uint32_t c = source[(size_t)sy * sourceW + sx];
 						a += (c >> 24) & 0xFF;
 						r += (c >> 16) & 0xFF;
-						g += (c >> 8) & 0xFF;
+						greenCh += (c >> 8) & 0xFF;
 						b += c & 0xFF;
 						++count;
 					}
@@ -216,7 +216,7 @@ static std::vector<uint32_t> ResampleSquare(const uint32_t* source, int sourceW,
 				int alpha = ClampByte(a / count);
 				if (alpha <= 0) continue;
 				int red = ClampByte(r / count);
-				int green = ClampByte(g / count);
+				int green = ClampByte(greenCh / count);
 				int blue = ClampByte(b / count);
 				if (red > alpha) red = alpha;
 				if (green > alpha) green = alpha;
@@ -241,7 +241,7 @@ static std::vector<uint32_t> ResampleSquare(const uint32_t* source, int sourceW,
 
 			double a = 0;
 			double r = 0;
-			double g = 0;
+			double greenCh = 0;
 			double b = 0;
 			for (int j = -1; j <= 2; ++j)
 			{
@@ -258,7 +258,7 @@ static std::vector<uint32_t> ResampleSquare(const uint32_t* source, int sourceW,
 					uint32_t c = source[(size_t)srcY * sourceW + srcX];
 					a += ((c >> 24) & 0xFF) * w;
 					r += ((c >> 16) & 0xFF) * w;
-					g += ((c >> 8) & 0xFF) * w;
+					greenCh += ((c >> 8) & 0xFF) * w;
 					b += (c & 0xFF) * w;
 				}
 			}
@@ -266,7 +266,7 @@ static std::vector<uint32_t> ResampleSquare(const uint32_t* source, int sourceW,
 			int alpha = ClampByte(a);
 			if (alpha <= 0) continue;
 			int red = ClampByte(r);
-			int green = ClampByte(g);
+			int green = ClampByte(greenCh);
 			int blue = ClampByte(b);
 			if (red > alpha) red = alpha;
 			if (green > alpha) green = alpha;
@@ -921,8 +921,10 @@ bool HitListItemContent(int visibleIndex, POINT pt)
 bool HitListItemContent(int visibleIndex, const RECT& rect)
 {
 	RECT hit{};
-	if (IntersectRect(&hit, &ListIconVisualRect(visibleIndex), &rect)) return true;
-	return IntersectRect(&hit, &ListNameVisualRect(visibleIndex), &rect) != FALSE;
+	RECT icon = ListIconVisualRect(visibleIndex);
+	if (IntersectRect(&hit, &icon, &rect)) return true;
+	RECT name = ListNameVisualRect(visibleIndex);
+	return IntersectRect(&hit, &name, &rect) != FALSE;
 }
 
 static void DrawSortArrow(HDC dc, int centerX, int top, int bottom, bool ascending)

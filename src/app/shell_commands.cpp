@@ -201,17 +201,18 @@ bool AddOpenWithApp(const std::wstring& ext, HWND owner)
 {
 	if (ext.empty()) return false;
 
-	wchar_t file[32768] = {};
+	// 64KB 的选文件缓冲放堆上：GetOpenFileName 本来就会在里面写路径，没必要占满一帧栈。
+	std::wstring file(32768, L'\0');
 	OPENFILENAMEW dialog{ sizeof(dialog) };
 	dialog.hwndOwner = owner;
 	dialog.lpstrFilter = L"应用程序 (*.exe)\0*.exe\0所有文件 (*.*)\0*.*\0";
-	dialog.lpstrFile = file;
+	dialog.lpstrFile = &file[0];
 	dialog.nMaxFile = 32768;
 	dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
 	dialog.lpstrTitle = L"选择要用于打开该类型文件的应用";
 	if (!GetOpenFileNameW(&dialog)) return false;
 
-	std::wstring exe = file;
+	std::wstring exe = file.c_str();
 	std::wstring name = exe;
 	size_t slash = name.find_last_of(L"\\/");
 	if (slash != std::wstring::npos) name = name.substr(slash + 1);

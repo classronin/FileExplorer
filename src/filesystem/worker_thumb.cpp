@@ -60,9 +60,9 @@ static bool BitmapToPayload(HBITMAP bitmap, const std::wstring& path, int size, 
 		if (!a) continue;
 		hasAlpha = true;
 		uint32_t b = pixel & 0xFF;
-		uint32_t g = (pixel >> 8) & 0xFF;
+		uint32_t greenCh = (pixel >> 8) & 0xFF;
 		uint32_t r = (pixel >> 16) & 0xFF;
-		if (r > a || g > a || b > a)
+		if (r > a || greenCh > a || b > a)
 		{
 			premultiplied = false;
 			break;
@@ -88,9 +88,9 @@ static bool BitmapToPayload(HBITMAP bitmap, const std::wstring& path, int size, 
 			if (!premultiplied)
 			{
 				uint32_t b = pixel & 0xFF;
-				uint32_t g = (pixel >> 8) & 0xFF;
+				uint32_t greenCh = (pixel >> 8) & 0xFF;
 				uint32_t r = (pixel >> 16) & 0xFF;
-				pixel = (a << 24) | ((r * a / 255) << 16) | ((g * a / 255) << 8) | (b * a / 255);
+				pixel = (a << 24) | ((r * a / 255) << 16) | ((greenCh * a / 255) << 8) | (b * a / 255);
 			}
 		}
 	}

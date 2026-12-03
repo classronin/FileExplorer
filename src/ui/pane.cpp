@@ -239,6 +239,7 @@ void InvalidateAll()
 void SyncOverlayPane()
 {
 	// 标签拖拽的幽灵框会跨出侧栏（画在 DrawSidebar 里），同样需要一层整窗覆盖才不会被裁掉。
+	// 删除确认是居中的模态面板，同理：要整窗重画，否则只刷脏区会被列表裁掉。
 	bool want = AnyPanelOpen() || ConfirmOpen() || g.dragTabActive;
 	if (want == gOverlayShown) return;
 	if (!gOverlayPane.hwnd)

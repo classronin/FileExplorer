@@ -285,7 +285,7 @@ bool AbortCheck(WalkState& state)
 }
 
 // 递归累加。返回 false = 被取代，调用方要把整棵子树立刻丢掉。
-bool SumDir(WalkState& state, const std::wstring& dir, uint64_t stamp, int depth, uint64_t& total)
+bool SumDir(WalkState& state, const std::wstring& dir, int depth, uint64_t& total)
 {
 	total = 0;
 	if (depth > kMaxDepth) return true;
@@ -318,7 +318,7 @@ bool SumDir(WalkState& state, const std::wstring& dir, uint64_t stamp, int depth
 				std::wstring childPath = JoinPath(dir, data.cFileName);
 				uint64_t childStamp = FileTimeValue(data.ftLastWriteTime);
 				uint64_t childTotal = 0;
-				if (!SumDir(state, childPath, childStamp, depth + 1, childTotal))
+				if (!SumDir(state, childPath, depth + 1, childTotal))
 				{
 					FindClose(find);
 					return false;
@@ -425,7 +425,7 @@ void Loop()
 		state.generation = generation;
 		state.lastPost = GetTickCount64();
 		uint64_t total = 0;
-		bool ok = SumDir(state, path, stamp, 0, total);
+		bool ok = SumDir(state, path, 0, total);
 
 		bool superseded = false;
 		{

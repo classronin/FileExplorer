@@ -259,12 +259,12 @@ bool PngEncode(const std::vector<uint32_t>& pixels, int width, int height,
 			continue;
 		}
 		uint32_t b = pixel & 0xFF;
-		uint32_t g = (pixel >> 8) & 0xFF;
+		uint32_t greenCh = (pixel >> 8) & 0xFF;
 		uint32_t r = (pixel >> 16) & 0xFF;
 		b = (std::min)(255u, (b * 255u + a / 2) / a);
-		g = (std::min)(255u, (g * 255u + a / 2) / a);
+		greenCh = (std::min)(255u, (greenCh * 255u + a / 2) / a);
 		r = (std::min)(255u, (r * 255u + a / 2) / a);
-		bgra[i] = (a << 24) | (r << 16) | (g << 8) | b;
+		bgra[i] = (a << 24) | (r << 16) | (greenCh << 8) | b;
 	}
 
 	IStream* stream = nullptr;

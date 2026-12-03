@@ -52,10 +52,23 @@ bool ReadTextFile(const std::wstring& path, std::wstring& out)
 	}
 
 	std::vector<char> bytes((size_t)size.QuadPart);
-	DWORD got = 0;
-	ReadFile(file, bytes.data(), (DWORD)bytes.size(), &got, nullptr);
+	// 一次 ReadFile 不保证读满；读失败更不能当成"空文件"返回 true——
+	// 那样配置会被读成空串，随后被下一次保存覆盖掉。
+	size_t have = 0;
+	bool readOk = true;
+	while (have < bytes.size())
+	{
+		DWORD got = 0;
+		if (!ReadFile(file, bytes.data() + have, (DWORD)(bytes.size() - have), &got, nullptr) || got == 0)
+		{
+			readOk = false;
+			break;
+		}
+		have += got;
+	}
 	CloseHandle(file);
-	bytes.resize(got);
+	if (!readOk) return false;
+	bytes.resize(have);
 	if (bytes.size() >= 2 && (unsigned char)bytes[0] == 0xFF && (unsigned char)bytes[1] == 0xFE)
 	{
 		out.assign((const wchar_t*)(bytes.data() + 2), (bytes.size() - 2) / sizeof(wchar_t));

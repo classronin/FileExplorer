@@ -55,7 +55,6 @@ void DrawToolbar(HDC dc)
 {
 	RECT rc = ToolbarRect();
 	Fill(dc, rc, g.cBg);
-
 	bool canBack = false;
 	bool canForward = false;
 	bool locked = PathLocked();
@@ -141,6 +140,7 @@ void DrawToolbar(HDC dc)
 	if (g.focus == FocusSearch)
 		DrawComposition(dc, searchText, g.filter, g.filterCaret, g.composition, g.fontUi);
 
-	Line(dc, 0, rc.bottom - 1, rc.right, rc.bottom - 1, g.cBorder);
+	// 底边线只画在视图面板这一段：左边是标签面板，不归工具栏管。
+	Line(dc, rc.left, rc.bottom - 1, rc.right, rc.bottom - 1, g.cBorder);
 }
 

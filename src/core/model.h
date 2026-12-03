@@ -51,6 +51,13 @@ constexpr UINT kMsgDirChange = WM_APP + 5;
 constexpr UINT kMsgDimension = WM_APP + 6;
 constexpr UINT kMsgFolderSize = WM_APP + 7;
 constexpr UINT kMsgArchive = WM_APP + 8;
+// 后台文件操作（删除/移动/复制）完成：lParam = ShellOpJob*。
+constexpr UINT kMsgFileOp = WM_APP + 9;
+// 浏览器拖进来的图片下载完成：lParam = DropDownload*。
+constexpr UINT kMsgDropDownload = WM_APP + 10;
+// 自己把项移进回收站的那一路跑完：lParam = FastRecycleJob*。
+constexpr UINT kMsgFastRecycle = WM_APP + 11;
+constexpr UINT kMsgUndoDone = WM_APP + 12;
 
 constexpr UINT_PTR kTimerCaret = 1;
 constexpr UINT_PTR kTimerWatch = 2;
@@ -351,6 +358,20 @@ struct App
 	int hoverTab = -1;
 	int hoverTabClose = -1;
 	int sidebarScroll = 0;
+	// 标签面板滚动条的拖动状态（参考 E:\GitHub\C\Bookmark 的 DragScrollBar）：
+	// 拖动期间滑块顶部用**像素**位置做准（sidebarScrollThumbY），滚动量由它反算，
+	// 这样画出来的滑块和光标是同一行像素，不会因整数取整而差半格。
+	bool sidebarScrollDrag = false;
+	int sidebarScrollThumbY = -1;   // >=0 表示拖动中，单位是客户区 y
+	int sidebarScrollGrab = 0;      // 按下点距滑块顶部的偏移
+	// 光标停在标签面板滚动条那块板子上（只影响滑块的悬停配色，绝不参与滚动）。
+	bool hoverSidebarScroll = false;
+	// 按在"已经选中的项"上时先不塌成单选（否则多选拖不动）：记在这里，
+	// 抬起且没拖动才收成单选。Windows 的列表控件就是这么分两步的。
+	int pressItem = -1;
+	// Ctrl 点在一个已选中的项上：取消选中也要等抬手——不然 Ctrl 拖着复制时，
+	// 被按住的那一项会先被取消选中，复制出去的整组少一个。
+	int pressItemCtrl = -1;
 	int sidebarWidth = 190;      // 侧栏宽度（逻辑像素），分隔线可拖动
 	bool sidebarDrag = false;
 	bool hoverSplitter = false;
@@ -388,6 +409,17 @@ struct App
 	std::wstring status;
 	bool statusError = false;
 	uint64_t statusAt = 0;
+	// 后台正在跑的文件操作数（删除/移动/复制）。>0 时不响应"目录变了"驱动的重扫：
+	// 一边删一边整页重扫会把界面拖成假死（第 113 条）。
+	// 用计数而不是布尔：删除大目录可能跑几十秒，期间粘贴/移动不能因此被挡住（第 116 条）。
+	int shellOps = 0;
+	std::wstring shellOpLabel;   // 状态栏"正在复制/移动…"里的动作名
+	uint64_t shellOpStart = 0;   // 第一项开始的时刻
+	// 删除走 Windows 自己的窗口（系统模态），这期间不响应"目录变了"驱动的重扫。
+	bool shellModal = false;
+	// 撤销/重做在后台线程搬东西（第 129 条）。>0 时再按 Ctrl+Z/Ctrl+Y 只提示"稍后再试"：
+	// 同一份栈被两个线程同时读写会搬两遍。
+	bool undoRunning = false;
 
 	uint64_t generation = 0;
 	bool scanning = false;

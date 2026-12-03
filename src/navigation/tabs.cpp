@@ -81,31 +81,16 @@ void CloseTab(int index)
 	// 已经改过下标：这里不能走 SwitchTab（它会把屏幕上这份搜索词写进要激活的标签）。
 	ActivateTab(g.tab);
 	SaveSession();
+	// 标签少了一个：滚动量可能越界，收一下（滚动条画在标签面板里，会自己消失）。
+	ClampSidebarScroll();
+	if (g.hwnd) InvalidateAll();
 }
 
-static void KnownFolder(int csidl, std::wstring& out)
-{
-	wchar_t buffer[MAX_PATH] = {};
-	if (SUCCEEDED(SHGetFolderPathW(nullptr, csidl, nullptr, SHGFP_TYPE_CURRENT, buffer)) && buffer[0])
-		out = buffer;
-}
-
+// 新建标签（Ctrl+T / 菜单"新建标签"）的落点：驱动器。
+// 桌面是"某个人"的目录，换机器/换账户就没有意义；驱动器页和资源管理器双击"此电脑"一致。
 std::wstring DefaultTabPath()
 {
-	std::wstring desktop;
-	KnownFolder(CSIDL_DESKTOPDIRECTORY, desktop);
-	if (!desktop.empty() && IsDirectory(desktop)) return desktop;
-
-	std::wstring profile;
-	KnownFolder(CSIDL_PROFILE, profile);
-	if (!profile.empty())
-	{
-		std::wstring candidate = profile;
-		if (candidate.back() != L'\\') candidate.push_back(L'\\');
-		candidate += L"Desktop";
-		if (IsDirectory(candidate)) return candidate;
-	}
-	return L"C:\\Users\\Administrator\\Desktop";
+	return kDrivesPath;
 }
 
 void SeedTabs()

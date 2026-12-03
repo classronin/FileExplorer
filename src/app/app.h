@@ -11,6 +11,64 @@ void ShowPropertiesForPath(const std::wstring& path);
 void SubmitAddress();
 void DeleteSelection();
 void DeletePathsToRecycle(const std::vector<std::wstring>& paths);
+// 拖放落盘之后记一条撤销记录（move = true 走整批移动，false 走复制）。
+void RecordDropHistory(bool move, const std::vector<std::wstring>& sources,
+	const std::vector<std::wstring>& destinations);
+
+// ---------------------------------------------------------------------------
+//  整批文件操作（删除/移动/复制）
+//  同步做会卡住消息泵：大目录删除时窗口既不重画也不响应，目录变更通知又在
+//  SHELL 自己的消息泵里插进来触发整页重扫，最后表现为"假死"。所以统一丢到
+//  后台 STA 线程去跑（IFileOperation 官方文档写明只允许 STA，MTA 必须退回
+//  SHFileOperation），完成后再 PostMessage 回 UI 线程收尾。
+//  出处：MicrosoftDocs/sdk-api nn-shobjidl_core-ifileoperation.md
+//  "IFileOperation can only be applied in a single-threaded apartment (STA)"。
+// ---------------------------------------------------------------------------
+// 路径：删除先走"自己写回收站"的快路（platform/recycle_bin.cpp），快路收不了的
+// 才交回 Windows 自己的窗口（file_ops.cpp 的 DeleteWithShellWindow）；
+// 后台作业负责移动/复制（静默、无弹框）与删除快路。
+enum ShellOpKind
+{
+	ShellOpMove = 2,
+	ShellOpCopy = 3,
+};
+
+struct ShellOpJob
+{
+	int kind = ShellOpCopy;
+	std::wstring folder;                    // 目标目录
+	std::vector<std::wstring> paths;        // 源
+	std::vector<std::wstring> destinations; // 每条算好的目标全路径
+	std::vector<bool> destinationFree;      // 落盘前目标是否不存在（撤销/选中用）
+	std::vector<bool> sourceDirs;
+	std::vector<std::wstring> newNames;     // 复制时改用的新名字（空=沿用原名）
+	bool fromPaste = false;                 // 粘贴发起：完成后要处理剪贴状态与自动选中
+	bool cut = false;
+	// 后台线程填写
+	bool ok = false;
+	bool aborted = false;
+	std::vector<std::wstring> failed;       // 落盘后仍然不存在的那几条（源路径），用于如实报名字
+};
+
+bool StartShellOp(ShellOpJob* job);
+void HandleShellOpMessage(LPARAM lParam);
+
+// 删除快路（自己写 $Recycle.Bin）跑完的结果：后台线程填，PostMessage(kMsgFastRecycle) 收尾。
+struct FastRecycleJob
+{
+	std::vector<std::wstring> requested;   // 这次要删的全部（事后对账用）
+	std::vector<std::wstring> recycled;    // 已经进回收站的
+	std::vector<std::wstring> fallback;    // 快路不适用，交回 Windows 引擎的
+};
+void HandleFastRecycleMessage(LPARAM lParam);
+void HandleUndoDone(LPARAM lParam);
+// 同目录粘贴/复制时的改名候选：Windows 资源管理器中文版用 "名字 - 副本.ext"。
+std::wstring UniqueCopyName(const std::wstring& folder, const std::wstring& leaf);
+// 拖入的图片链接下载完成（drop_target.cpp）。
+void HandleDropDownloadMessage(LPARAM lParam);
+// Ctrl+X 之后按 Esc / F5 撤销"剪切"态（和资源管理器一致：剪贴板改回复制语义）。
+void CancelCut();
+
 void CopySelection(bool cut);
 void PasteClipboard();
 bool DropPathsIntoFolder(const std::vector<std::wstring>& paths, const std::wstring& folder, bool move);

@@ -24,6 +24,13 @@ RECT SidebarItemRect(int index);
 void ClampSidebarScroll();
 void ScrollSidebar(int delta);
 void EnsureSidebarVisible(int index);
+// 标签面板自己的滚动条：轨道高度 = 标签面板高度（不是视图高度，第 116 条）。
+bool SidebarScrollVisible();
+int SidebarScrollWidth();
+bool OverSidebarScrollbar(POINT pt);
+void BeginSidebarScrollDrag(POINT pt);
+void DragSidebarScroll(POINT pt);
+void EndSidebarScrollDrag();
 
 void DrawChrome(HDC dc);
 void DrawLock(HDC dc, RECT box, COLORREF color);
@@ -146,12 +153,15 @@ void BeginRename(int entryIndex);
 void BeginNewFolder();
 void CommitInline(bool accept);
 
+// 删除确认（自绘）：模态，Esc/点面板外 = 取消，Enter = 默认"是"。
 void OpenDeleteConfirm(const std::vector<std::wstring>& paths);
 bool ConfirmOpen();
 void DrawConfirm(HDC dc);
 bool ConfirmMouseMove(POINT pt);
 bool ConfirmLeftClick(POINT pt);
 bool ConfirmKeyDown(WPARAM vk);
+
+
 
 void HoverTipMouseMove(POINT pt);
 void HoverTipTick();

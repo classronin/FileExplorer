@@ -150,6 +150,8 @@ COLORREF Mix(COLORREF a, COLORREF b, int percentB)
 
 HDC PaintSurface::Begin(HDC target, const RECT& rect)
 {
+	// target 由调用方在 End() 里整块贴回来；这里只负责给出离屏 DC。
+	(void)target;
 	int w = rect.right - rect.left;
 	int h = rect.bottom - rect.top;
 	if (w <= 0 || h <= 0) return nullptr;
@@ -173,6 +175,7 @@ HDC PaintSurface::Begin(HDC target, const RECT& rect)
 
 HDC PaintSurface::BeginDirty(HDC target, const RECT& client, const RECT& dirtyRect)
 {
+	(void)target;
 	RECT clipped = dirtyRect;
 	if (clipped.left < client.left) clipped.left = client.left;
 	if (clipped.top < client.top) clipped.top = client.top;

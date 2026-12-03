@@ -103,7 +103,8 @@ static LRESULT CALLBACK EntityPanelProc(HWND hwnd, UINT message, WPARAM wParam, 
 			ScreenToClient(hwnd, &pt);
 			RECT rc = {};
 			GetClientRect(hwnd, &rc);
-			SetCursor(LoadCursorW(nullptr, PtInRect(&PanelCloseRect(rc), pt) ? IDC_HAND : IDC_ARROW));
+			RECT closeRect = PanelCloseRect(rc);
+			SetCursor(LoadCursorW(nullptr, PtInRect(&closeRect, pt) ? IDC_HAND : IDC_ARROW));
 			return TRUE;
 		}
 		break;
@@ -115,7 +116,8 @@ static LRESULT CALLBACK EntityPanelProc(HWND hwnd, UINT message, WPARAM wParam, 
 		panel.rect = rc;
 		panel.hoverControl = 0;
 		if (entityPanel.kind == EntitySettings) SettingsMouseMove(pt);
-		if (PtInRect(&PanelCloseRect(panel.rect), pt)) panel.hoverControl = 100;
+		RECT closeRect = PanelCloseRect(panel.rect);
+		if (PtInRect(&closeRect, pt)) panel.hoverControl = 100;
 		TRACKMOUSEEVENT track = { sizeof(track), TME_LEAVE, hwnd, 0 };
 		TrackMouseEvent(&track);
 		InvalidateRect(hwnd, nullptr, FALSE);
@@ -134,7 +136,8 @@ static LRESULT CALLBACK EntityPanelProc(HWND hwnd, UINT message, WPARAM wParam, 
 		GetClientRect(hwnd, &rc);
 		panel.rect = rc;
 		POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-		if (PtInRect(&PanelCloseRect(panel.rect), pt))
+		RECT closeRect = PanelCloseRect(panel.rect);
+		if (PtInRect(&closeRect, pt))
 		{
 			DestroyWindow(hwnd);
 			return 0;

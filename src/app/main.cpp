@@ -1,6 +1,7 @@
 #include "app/app.h"
 #include "core/model.h"
 #include "filesystem/filesystem.h"
+#include "navigation/navigation.h"
 #include "platform/platform.h"
 #include "ui/pane.h"
 #include "ui/ui.h"
@@ -8,7 +9,7 @@
 #include <windows.h>
 #include <ole2.h>
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
+int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int)
 {
 	g.instance = instance;
 
@@ -73,6 +74,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
 
 	ShowWindow(hwnd, maximized ? SW_SHOWMAXIMIZED : SW_SHOW);
 	if (maximized) g.maximized = true;
+
+	if (FAILED(ole))
+	{
+		// COM 起不来时拖放、缩略图、属性面板会一起静默失效；先说一句，别让人以为是路径问题。
+		SetStatus(L"COM 初始化失败：拖放、缩略图、属性面板不可用", true);
+	}
 
 	MSG message{};
 	while (GetMessageW(&message, nullptr, 0, 0) > 0)

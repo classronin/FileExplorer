@@ -11,7 +11,7 @@ void DrawStatus(HDC dc)
 {
 	RECT rc = StatusRect();
 	Fill(dc, rc, g.cChrome);
-	Line(dc, 0, rc.top, rc.right, rc.top, g.cBorder);
+	Line(dc, rc.left, rc.top, rc.right, rc.top, g.cBorder);
 
 	std::wstring left;
 	bool error = false;
@@ -43,6 +43,7 @@ void DrawStatus(HDC dc)
 	}
 
 	RECT textRect{ rc.left + S(12), rc.top, rc.right - S(12), rc.bottom };
-	Text(dc, left, textRect, error ? g.cDanger : g.cText, g.fontUi, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+	Text(dc, left, textRect, error ? g.cDanger : g.cText, g.fontUi,
+		DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS);
 }
 

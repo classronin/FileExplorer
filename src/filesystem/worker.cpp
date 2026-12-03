@@ -109,7 +109,9 @@ constexpr int kThumbThreads = 4;
 
 void WorkerLoop()
 {
-	CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+	// 失败也继续：扫描、排序、读尺寸都不依赖 COM，依赖 COM 的那几步各自有失败分支。
+	// 但返回值必须收下——被忽略的 CoInitializeEx 会被分析器点名（C6031），退出时也不能乱 CoUninitialize。
+	const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 	for (;;)
 	{
 		Job job;
@@ -172,7 +174,7 @@ void WorkerLoop()
 		}
 	}
 	DirCacheClose();
-	CoUninitialize();
+	if (SUCCEEDED(hrCo)) CoUninitialize();
 }
 
 // 缩略图任务：只问 Shell，自己不解码。
@@ -217,7 +219,8 @@ void HandleThumbJob(const Job& job)
 
 void ThumbLoop()
 {
-	CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+	// 同 WorkerLoop：失败也继续跑，单条抽帧自己有失败分支，别在这里 return 把线程弄死。
+	const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 	for (;;)
 	{
 		Job job;
@@ -230,7 +233,7 @@ void ThumbLoop()
 		}
 		HandleThumbJob(job);
 	}
-	CoUninitialize();
+	if (SUCCEEDED(hrCo)) CoUninitialize();
 }
 
 std::wstring ThumbKey(const std::wstring& path, int size)

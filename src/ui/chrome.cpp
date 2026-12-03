@@ -1,4 +1,5 @@
 #include "ui/ui.h"
+#include "ui/pane.h"
 #include "ui/chrome_parts.h"
 #include "platform/platform.h"
 #include "navigation/navigation.h"
@@ -18,6 +19,7 @@ bool UpdateHover(POINT pt)
 	bool oldScrollbar = g.hoverScrollbar;
 	bool oldHScrollbar = g.hoverHScrollbar;
 	bool oldSplitter = g.hoverSplitter;
+	bool oldSidebarScroll = g.hoverSidebarScroll;
 
 	RECT splitter = SidebarSplitterRect();
 	g.hoverSplitter = pt.x >= splitter.left && pt.x < splitter.right &&
@@ -33,6 +35,8 @@ bool UpdateHover(POINT pt)
 	int tab = SidebarTabAt(pt);
 	g.hoverTab = tab;
 	g.hoverTabClose = SidebarCloseAt(pt);
+	// 滚动条那块板子自己就是一块热区：只用来点亮滑块，不参与任何滚动。
+	g.hoverSidebarScroll = OverSidebarScrollbar(pt);
 
 	RECT list = ListRect();
 	if (pt.x >= list.left && pt.x < list.right && pt.y >= list.top && pt.y < list.bottom)
@@ -48,7 +52,10 @@ bool UpdateHover(POINT pt)
 		g.hoverHScrollbar = false;
 	}
 
-	return oldTitle != g.hoverTitle ||
+	// 悬停变了就当场只刷"变了的那块"：标签/滑块都在侧栏，扫过一串标签时
+	// 不该整窗（标题栏+工具栏+列表+缩略图）重画一遍。别的地方变了才整窗刷。
+	// 放在这里做，是因为只有这里同时知道 old / new，调用方漏刷也不会留下残影。
+	bool changed = oldTitle != g.hoverTitle ||
 		oldMenu != g.hoverMenu ||
 		oldToolbar != g.hoverToolbar ||
 		oldAddressPart != g.hoverAddressPart ||
@@ -57,7 +64,63 @@ bool UpdateHover(POINT pt)
 		oldItem != g.hoverItem ||
 		oldScrollbar != g.hoverScrollbar ||
 		oldHScrollbar != g.hoverHScrollbar ||
-		oldSplitter != g.hoverSplitter;
+		oldSplitter != g.hoverSplitter ||
+		oldSidebarScroll != g.hoverSidebarScroll;
+	if (!changed || !g.hwnd) return false;
+
+	bool sidebarOnly = oldTitle == g.hoverTitle &&
+		oldMenu == g.hoverMenu &&
+		oldToolbar == g.hoverToolbar &&
+		oldAddressPart == g.hoverAddressPart &&
+		oldItem == g.hoverItem &&
+		oldScrollbar == g.hoverScrollbar &&
+		oldHScrollbar == g.hoverHScrollbar &&
+		oldSplitter == g.hoverSplitter;
+	if (sidebarOnly)
+	{
+		RECT sidebar = SidebarRect();
+		InvalidateClientRect(&sidebar);
+		return true;
+	}
+
+	// 只在列表里换了一行：只刷离开的那行 + 进入的那行，别整窗重画。
+	// 资源管理器也只重画这两行；整窗重画会把可见缩略图全部重绘一遍，
+	// 鼠标扫过一列文件时 CPU 就是从这里涨的。
+	bool listOnly = oldTitle == g.hoverTitle &&
+		oldMenu == g.hoverMenu &&
+		oldToolbar == g.hoverToolbar &&
+		oldAddressPart == g.hoverAddressPart &&
+		oldTab == g.hoverTab &&
+		oldTabClose == g.hoverTabClose &&
+		oldSplitter == g.hoverSplitter &&
+		oldSidebarScroll == g.hoverSidebarScroll;
+	if (listOnly)
+	{
+		int total = TotalVisible();
+		if (oldItem >= 0 && oldItem < total)
+		{
+			RECT row = ItemRect(oldItem);
+			InvalidateClientRect(&row);
+		}
+		if (g.hoverItem >= 0 && g.hoverItem < total)
+		{
+			RECT row = ItemRect(g.hoverItem);
+			InvalidateClientRect(&row);
+		}
+		// 滚动条的悬停态也在这一格里。
+		if (oldScrollbar != g.hoverScrollbar || oldHScrollbar != g.hoverHScrollbar)
+		{
+			RECT scrollArea = ListRect();
+			RECT vbar{ scrollArea.right - ListScrollW(), scrollArea.top, scrollArea.right, scrollArea.bottom };
+			RECT hbar{ scrollArea.left, scrollArea.bottom - ListScrollH(), scrollArea.right, scrollArea.bottom };
+			InvalidateClientRect(&vbar);
+			InvalidateClientRect(&hbar);
+		}
+		return true;
+	}
+
+	InvalidateAll();
+	return true;
 }
 
 void ClearHover()
@@ -72,6 +135,7 @@ void ClearHover()
 	g.hoverScrollbar = false;
 	g.hoverHScrollbar = false;
 	g.hoverSplitter = false;
+	g.hoverSidebarScroll = false;
 }
 
 // ---------------------------------------------------------------------------

@@ -49,6 +49,15 @@ void HandleMouseMove(HWND hwnd, POINT pt, bool leftDown)
 	if (!leftDown) g.pressToolbar = -1;
 	if (g.sidebarDrag)
 	{
+		// 分隔条宽度拖动同样只认物理按键：捕获丢了以后光标路过侧栏边不许改宽度。
+		if (!leftDown || (GetKeyState(VK_LBUTTON) & 0x8000) == 0)
+		{
+			g.sidebarDrag = false;
+			if (GetCapture() == hwnd) ReleaseCapture();
+			SaveConfig();
+			UpdateHover(pt);
+			return;
+		}
 		int width = MulDiv(pt.x, 96, g.dpi ? g.dpi : 96);
 		if (width < 120) width = 120;
 		if (width > 520) width = 520;
@@ -61,6 +70,20 @@ void HandleMouseMove(HWND hwnd, POINT pt, bool leftDown)
 			LayoutPanes();
 			if (hwnd) InvalidateAll();
 		}
+		return;
+	}
+
+	if (g.sidebarScrollDrag)
+	{
+		if (!leftDown)
+		{
+			// 在窗口外抬手，捕获丢了：立刻收尾，别让滑块继续跟着光标跑。
+			EndSidebarScrollDrag();
+			UpdateHover(pt);
+			return;
+		}
+		// 拖动中：滑块顶部直接按光标像素算（Bookmark DragScrollBar 同款）。
+		DragSidebarScroll(pt);
 		return;
 	}
 
@@ -79,12 +102,24 @@ void HandleMouseMove(HWND hwnd, POINT pt, bool leftDown)
 
 	if (g.hScrollbarGrab)
 	{
+		if (!leftDown || (GetKeyState(VK_LBUTTON) & 0x8000) == 0)
+		{
+			EndHScrollbarDrag();
+			UpdateHover(pt);
+			return;
+		}
 		DragHScrollbar(pt);
 		return;
 	}
 
 	if (g.scrollbarGrab)
 	{
+		if (!leftDown || (GetKeyState(VK_LBUTTON) & 0x8000) == 0)
+		{
+			EndScrollbarDrag();
+			UpdateHover(pt);
+			return;
+		}
 		DragScrollbar(pt);
 		return;
 	}
@@ -132,8 +167,8 @@ void HandleMouseMove(HWND hwnd, POINT pt, bool leftDown)
 
 	if (PanelMouseMove(pt))
 	{
-		bool hoverChanged = UpdateHover(pt);
-		if (hoverChanged && hwnd) InvalidateAll();
+		// 刷新由 UpdateHover 自己按"变了哪块"决定（侧栏只刷侧栏），这里不再整窗刷。
+		UpdateHover(pt);
 		return;
 	}
 
@@ -144,13 +179,19 @@ void HandleMouseMove(HWND hwnd, POINT pt, bool leftDown)
 		if (dx > S(4) || dx < -S(4) || dy > S(4) || dy < -S(4))
 		{
 			g.fileDragging = true;
+			// 真的拖起来了：抬手时不许再把多选收成单选（那会把拖过去的整组变成一项）。
+			g.pressItem = -1;
+			g.pressItemCtrl = -1;
 			if (GetCapture() == hwnd) ReleaseCapture();
 			std::vector<std::wstring> paths = SelectedPaths();
 			std::wstring imagePath;
 			if (g.dragItem >= 0 && g.dragItem < (int)g.entries.size())
 				imagePath = g.entries[g.dragItem].path;
 			g.dropHandled = false;
-			DWORD effect = BeginFileDrag(hwnd, g.path, paths, imagePath);
+			// 拖影尺寸跟着当前视图：图标视图用格子尺寸（就是屏幕上那张缩略图），
+			// 明细/列表用 48——和资源管理器拖一行时看到的大小一致。
+			int dragPx = IconViewMode() ? IconPx() : S(48);
+			DWORD effect = BeginFileDrag(hwnd, g.path, paths, imagePath, dragPx);
 			bool handled = g.dropHandled;
 			g.dropHandled = false;
 			g.fileDragging = false;
@@ -162,7 +203,7 @@ void HandleMouseMove(HWND hwnd, POINT pt, bool leftDown)
 		}
 	}
 
-	bool hoverChanged = UpdateHover(pt);
+	UpdateHover(pt);
 	if (!g.trackingMouse)
 	{
 		// TME_HOVER：由系统在光标停住后给 WM_MOUSEHOVER，tooltip 的标准触发点。
@@ -170,7 +211,6 @@ void HandleMouseMove(HWND hwnd, POINT pt, bool leftDown)
 		TrackMouseEvent(&track);
 		g.trackingMouse = true;
 	}
-	if (hoverChanged && hwnd) InvalidateAll();
 	HoverTipMouseMove(pt);
 }
 
@@ -324,6 +364,14 @@ void HandleLeftDown(HWND hwnd, POINT pt)
 		return;
 	}
 
+	// 标签面板滚动条先吃点击，否则会被当成标签行/空白区。
+	if (OverSidebarScrollbar(pt))
+	{
+		SetCapture(hwnd);
+		BeginSidebarScrollDrag(pt);
+		return;
+	}
+
 	int tab = SidebarTabAt(pt);
 	if (tab >= 0)
 	{
@@ -384,9 +432,19 @@ void HandleLeftDown(HWND hwnd, POINT pt)
 		// 点在行上就选中这一行，不管落在名称/图标还是大小、日期那些列里。
 		// 以前要求"没选中任何项 + 没点到名称/图标"才开始框选，结果删完文件
 		// （选择被清空）后点别的行的空白列只会拉起橡皮筋，看起来"点了没反应"。
-		if (ctrl) ToggleSelect(entryIndex);
+		// 点在一个已经多选中的项上时不能当场塌成单选：那会让 SelectedPaths()
+		// 只剩一项，多选就拖不动。Windows 的列表控件是"抬手且没拖动"才收口。
+		bool alreadySelected = !ctrl && !shift && IsSelected(entryIndex);
+		bool ctrlOnSelected = ctrl && IsSelected(entryIndex);
+		if (ctrl)
+		{
+			// 未选中的先加上（这一下要能直接拖出去）；已选中的取消动作留到抬手。
+			if (!ctrlOnSelected) ToggleSelect(entryIndex);
+		}
 		else if (shift) SelectRange(entryIndex);
-		else SelectSingle(entryIndex);
+		else if (!alreadySelected) SelectSingle(entryIndex);
+		g.pressItem = alreadySelected ? entryIndex : -1;
+		g.pressItemCtrl = ctrlOnSelected ? entryIndex : -1;
 		g.hoverItem = visibleIndex;
 		g.dragItem = entryIndex;
 		g.dragItemPoint = pt;
@@ -426,6 +484,13 @@ void HandleLeftUp(HWND hwnd, POINT pt)
 		UpdateHover(pt);
 		return;
 	}
+	if (g.sidebarScrollDrag)
+	{
+		EndSidebarScrollDrag();
+		if (GetCapture() == hwnd) ReleaseCapture();
+		UpdateHover(pt);
+		return;
+	}
 	if (g.sidebarDrag)
 	{
 		g.sidebarDrag = false;
@@ -461,6 +526,20 @@ void HandleLeftUp(HWND hwnd, POINT pt)
 
 	if (g.dragTabActive) FinishTabDrag(hwnd);
 	g.pressTab = -1;
+	// 按在已选中的项上、又没拖出去：这一下才算"只选它"（Windows 的抬手收口）。
+	if (g.pressItem >= 0)
+	{
+		SelectSingle(g.pressItem);
+		g.pressItem = -1;
+		InvalidateAll();
+	}
+	// Ctrl 点已选中的项、没拖出去：抬手才真的取消它。
+	if (g.pressItemCtrl >= 0)
+	{
+		ToggleSelect(g.pressItemCtrl);
+		g.pressItemCtrl = -1;
+		InvalidateAll();
+	}
 	g.dragItem = -1;
 	if (g.scrollbarGrab) EndScrollbarDrag();
 	if (g.hScrollbarGrab) EndHScrollbarDrag();
@@ -543,11 +622,22 @@ void HandleRightDown(HWND hwnd, POINT pt)
 
 bool HandleShortcut(HWND hwnd, WPARAM key, bool ctrl, bool shift)
 {
+	// 现在没有用到窗口句柄；保留参数是为了调用点固定。
+	(void)hwnd;
 	switch (key)
 	{
 	case VK_F5:
+		// 和资源管理器一致：刷新一次，剪贴板里那份"剪切"就作废（Esc 同理）。
+		CancelCut();
 		Refresh(false, true, true);
 		return true;
+	case VK_ESCAPE:
+		if (g.cut)
+		{
+			CancelCut();
+			return true;
+		}
+		return false;
 	case VK_F2:
 		if (g.lead >= 0) BeginRename(g.lead);
 		return true;

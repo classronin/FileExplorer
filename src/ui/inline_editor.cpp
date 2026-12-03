@@ -805,6 +805,10 @@ void BeginRename(int entryIndex)
 	int vi = VisibleAt(entryIndex);
 	if (vi < 0) return;
 
+	// 名称框必须整块落在列表可视区里：超大图标的最后一行名称本来就贴着列表下沿，
+	// 编辑框再往下画就被状态栏盖住了（第 113 条）。
+	EnsureVisible(vi);
+
 	RECT name = NameRect(vi);
 	RECT list = ListRect();
 
@@ -822,6 +826,22 @@ void BeginRename(int entryIndex)
 		g.inlineRect = RECT{ name.left - S(4), name.top + S(1), name.left + S(240), name.bottom - S(1) };
 		int maxRight = list.right - ListScrollW() - S(12);
 		if (g.inlineRect.right > maxRight) g.inlineRect.right = maxRight;
+	}
+
+	// 保险：不管上面哪种视图，一律夹进列表区域（底部留 2px 呼吸），
+	// 高度不够时整体往上提，绝不越过列表下边进入状态栏。
+	{
+		int limitTop = list.top + S(2);
+		int limitBottom = list.bottom - S(2);
+		int height = g.inlineRect.bottom - g.inlineRect.top;
+		if (height > limitBottom - limitTop) height = limitBottom - limitTop;
+		if (g.inlineRect.bottom > limitBottom) g.inlineRect.bottom = limitBottom;
+		g.inlineRect.top = g.inlineRect.bottom - height;
+		if (g.inlineRect.top < limitTop)
+		{
+			g.inlineRect.top = limitTop;
+			g.inlineRect.bottom = limitTop + height;
+		}
 	}
 
 	g.inlineOpen = true;

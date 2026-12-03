@@ -102,10 +102,13 @@ std::wstring NormalizeDir(const std::wstring& input)
 	if (value.size() >= 2 && value.front() == L'"' && value.back() == L'"')
 		value = Trim(value.substr(1, value.size() - 2));
 	if (value.empty()) return std::wstring();
+	// "驱动器"是虚拟目录，不在文件系统里：不能交给 GetFullPathNameW / IsDirectory 判。
+	if (IsDrivesPath(value)) return value;
 
-	wchar_t expanded[4096] = {};
-	DWORD expandedLength = ExpandEnvironmentStringsW(value.c_str(), expanded, 4096);
-	if (expandedLength > 0 && expandedLength < 4096) value = expanded;
+	// 环境变量展开最长可到 32K，别放栈上：这个函数会被地址栏、会话恢复、拖放同时调用。
+	std::wstring expanded(32768, L'\0');
+	DWORD expandedLength = ExpandEnvironmentStringsW(value.c_str(), &expanded[0], 32768);
+	if (expandedLength > 0 && expandedLength < 32768) value.assign(expanded.c_str(), expandedLength - 1);
 
 	// 从资源管理器"复制路径"粘进来的可能带 \\?\，先剥掉再解析。
 	value = StripApiPrefix(value);
@@ -119,12 +122,12 @@ std::wstring NormalizeDir(const std::wstring& input)
 		candidate = JoinPath(g.path, value);
 	}
 
-	wchar_t full[32768] = {};
+	std::wstring full(32768, L'\0');
 	// 实测：311 字符的路径 GetFullPathNameW 照常返回，不需要 \\?\。
 	// 真正卡住"打不开"的是下面的 GetFileAttributesW（裸路径 >259 字符一律失败）。
-	DWORD length = GetFullPathNameW(candidate.c_str(), 32768, full, nullptr);
+	DWORD length = GetFullPathNameW(candidate.c_str(), 32768, &full[0], nullptr);
 	if (!length || length >= 32768) return std::wstring();
-	std::wstring result(full, length);
+	std::wstring result(full.c_str(), length);
 
 	while (result.size() > 3 && (result.back() == L'\\' || result.back() == L'/')) result.pop_back();
 	for (wchar_t& ch : result)
@@ -135,10 +138,10 @@ std::wstring NormalizeDir(const std::wstring& input)
 
 	// 8.3 短名（IMAGEB~1、第01层~1）和资源管理器对不上，统一换成长名。
 	// 换不出来（网络路径没有长名、权限不足）就保持原样，不当作失败。
-	wchar_t longName[32768] = {};
-	DWORD longLength = GetLongPathNameW(ApiPath(result).c_str(), longName, 32768);
+	std::wstring longName(32768, L'\0');
+	DWORD longLength = GetLongPathNameW(ApiPath(result).c_str(), &longName[0], 32768);
 	if (longLength > 0 && longLength < 32768)
-		result = StripApiPrefix(std::wstring(longName, longLength));
+		result = StripApiPrefix(std::wstring(longName.c_str(), longLength));
 
 	if (!IsDirectory(result)) return std::wstring();
 	return result;

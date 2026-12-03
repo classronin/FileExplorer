@@ -108,6 +108,7 @@ void RunCommand(int command)
 		break;
 	}
 	case CmdRefresh:
+		CancelCut();
 		Refresh(false, true, true);
 		break;
 	case CmdThemeLight:

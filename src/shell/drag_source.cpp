@@ -111,17 +111,156 @@ static HBITMAP IconBitmap(HICON icon, int& width, int& height)
 	return result;
 }
 
-static HBITMAP AttachDragImage(IDataObject* data, HWND hwnd, const std::wstring& path)
+// 向 Shell 要一张真缩略图（不带 SIIGBF_ICONONLY，就拿不到图标冒充预览）。
+// 资源管理器拖图片、拖视频、拖文件夹时，拖影就是这张图；只有拿不到才退回文件图标。
+// 返回 32bpp 带 alpha 的位图，调用方负责 DeleteObject。
+static HBITMAP ShellThumbBitmap(const std::wstring& path, int longEdge)
 {
-	(void)hwnd;
-	SHFILEINFOW info{};
-	if (!SHGetFileInfoW(path.c_str(), 0, &info, sizeof(info), SHGFI_ICON | SHGFI_LARGEICON) || !info.hIcon)
+	IShellItem* item = nullptr;
+	if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item))) || !item)
 		return nullptr;
 
+	HBITMAP bitmap = nullptr;
+	IShellItemImageFactory* factory = nullptr;
+	if (SUCCEEDED(item->QueryInterface(IID_PPV_ARGS(&factory))) && factory)
+	{
+		SIZE size{ longEdge, longEdge };
+		// BIGGERSIZEOK：壳手里只有更大的图时允许它给大的，缩放到拖影大小由我们自己来。
+		factory->GetImage(size, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, &bitmap);
+		factory->Release();
+	}
+	item->Release();
+	return bitmap;
+}
+
+
+// 把 Shell 缩略图整理成"能直接交给 IDragSourceHelper"的位图。
+// 两件事必须做对，否则拖影会发白或发黑：
+//   1. Shell 的缩略图是**预乘 alpha**，而 InitializeFromBitmap 会再做一次 RGB 乘法
+//      （文档原话："always pass a bitmap without premultiplied alpha blending…
+//        this method will multiply it again, doubling the resulting alpha value"，
+//        sdk-api shobjidl_core/nf-shobjidl_core-idragsourcehelper-initializefrombitmap.md）。
+//      所以先把 RGB 除回 alpha。
+//   2. 长边超过目标就缩到目标（HALFTONE），免得一个 4K 图的拖影盖住半个屏幕。
+// 返回自己拥有的 DIBSection，调用方 DeleteObject。
+static HBITMAP PrepareDragBitmap(HBITMAP source, int longEdge, int& width, int& height)
+{
+	width = 0;
+	height = 0;
+	BITMAP info{};
+	if (!source || !GetObjectW(source, sizeof(info), &info) || info.bmWidth <= 0 || info.bmHeight <= 0)
+		return nullptr;
+
+	int sourceLong = info.bmWidth > info.bmHeight ? info.bmWidth : info.bmHeight;
+	int targetLong = longEdge > 0 ? longEdge : sourceLong;
+	int w = info.bmWidth;
+	int h = info.bmHeight;
+	if (targetLong < sourceLong)
+	{
+		w = (std::max)(1, MulDiv(info.bmWidth, targetLong, sourceLong));
+		h = (std::max)(1, MulDiv(info.bmHeight, targetLong, sourceLong));
+	}
+
+	BITMAPINFO bmi{};
+	bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+	bmi.bmiHeader.biWidth = w;
+	bmi.bmiHeader.biHeight = -h;      // 自上而下，和 Shell 给的像素序一致
+	bmi.bmiHeader.biPlanes = 1;
+	bmi.bmiHeader.biBitCount = 32;
+	bmi.bmiHeader.biCompression = BI_RGB;
+
+	HDC dc = CreateCompatibleDC(nullptr);
+	if (!dc) return nullptr;
+	void* bits = nullptr;
+	HBITMAP result = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+	if (!result || !bits)
+	{
+		if (result) DeleteObject(result);
+		DeleteDC(dc);
+		return nullptr;
+	}
+
+	bool drawn = false;
+	HDC src = CreateCompatibleDC(dc);
+	HGDIOBJ oldSrc = src ? SelectObject(src, source) : nullptr;
+	HGDIOBJ oldDst = SelectObject(dc, result);
+	if (oldDst)
+	{
+		if (w == info.bmWidth && h == info.bmHeight)
+		{
+			// 同尺寸直接拷，别过一次混合（省一次舍入）。
+			drawn = BitBlt(dc, 0, 0, w, h, src, 0, 0, SRCCOPY) != FALSE;
+		}
+		else
+		{
+			// 缩略图是预乘的，正好适合 AlphaBlend 的缩放；缩完再整体去预乘。
+			SetStretchBltMode(dc, HALFTONE);
+			SetBrushOrgEx(dc, 0, 0, nullptr);
+			BLENDFUNCTION blend{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+			drawn = AlphaBlend(dc, 0, 0, w, h, src, 0, 0, info.bmWidth, info.bmHeight, blend) != FALSE;
+		}
+	}
+	if (oldDst) SelectObject(dc, oldDst);
+	if (oldSrc) SelectObject(src, oldSrc);
+	if (src) DeleteDC(src);
+	DeleteDC(dc);
+
+	if (!drawn)
+	{
+		DeleteObject(result);
+		return nullptr;
+	}
+
+	// 去预乘：RGB = RGB * 255 / A。A=0 的像素无所谓（拖影里它就是全透明）。
+	uint32_t* pixels = (uint32_t*)bits;
+	const size_t count = (size_t)w * h;
+	for (size_t i = 0; i < count; ++i)
+	{
+		uint32_t pixel = pixels[i];
+		uint32_t alpha = pixel >> 24;
+		if (alpha == 0 || alpha == 255) continue;
+		uint32_t r = (pixel >> 16) & 0xFF;
+		uint32_t greenCh = (pixel >> 8) & 0xFF;
+		uint32_t b = pixel & 0xFF;
+		r = (std::min)(255u, r * 255u / alpha);
+		greenCh = (std::min)(255u, greenCh * 255u / alpha);
+		b = (std::min)(255u, b * 255u / alpha);
+		pixels[i] = (alpha << 24) | (r << 16) | (greenCh << 8) | b;
+	}
+
+	width = w;
+	height = h;
+	return result;
+}
+
+static HBITMAP AttachDragImage(IDataObject* data, HWND hwnd, const std::wstring& path, int imagePx)
+{
+	(void)hwnd;
 	int width = 0;
 	int height = 0;
-	HBITMAP bitmap = IconBitmap(info.hIcon, width, height);
-	DestroyIcon(info.hIcon);
+	HBITMAP bitmap = nullptr;
+
+	if (imagePx > 0)
+	{
+		// 先问 Shell 要真缩略图（图片/视频/文件夹都有，普通文件没有）。
+		// 这正是资源管理器拖图片时看到的那张图。
+		HBITMAP thumb = ShellThumbBitmap(path, imagePx);
+		if (thumb)
+		{
+			bitmap = PrepareDragBitmap(thumb, imagePx, width, height);
+			DeleteObject(thumb);
+		}
+	}
+
+	if (!bitmap)
+	{
+		// 没有缩略图（或这一项本来就是普通文件）：退回 32px 大图标，和以前一样。
+		SHFILEINFOW info{};
+		if (!SHGetFileInfoW(path.c_str(), 0, &info, sizeof(info), SHGFI_ICON | SHGFI_LARGEICON) || !info.hIcon)
+			return nullptr;
+		bitmap = IconBitmap(info.hIcon, width, height);
+		DestroyIcon(info.hIcon);
+	}
 	if (!bitmap) return nullptr;
 
 	SHDRAGIMAGE image{};
@@ -130,6 +269,7 @@ static HBITMAP AttachDragImage(IDataObject* data, HWND hwnd, const std::wstring&
 	image.hbmpDragImage = bitmap;
 	image.sizeDragImage.cx = width;
 	image.sizeDragImage.cy = height;
+	// 光标钉在拖影中心（Explorer 拖缩略图时也是中心跟手）。
 	image.ptOffset.x = width / 2;
 	image.ptOffset.y = height / 2;
 
@@ -150,7 +290,7 @@ static HBITMAP AttachDragImage(IDataObject* data, HWND hwnd, const std::wstring&
 }
 
 DWORD BeginFileDrag(HWND hwnd, const std::wstring& folder, const std::vector<std::wstring>& paths,
-	const std::wstring& imagePath)
+	const std::wstring& imagePath, int imagePx)
 {
 	if (!hwnd || folder.empty() || paths.empty()) return DROPEFFECT_NONE;
 
@@ -182,7 +322,7 @@ DWORD BeginFileDrag(HWND hwnd, const std::wstring& folder, const std::vector<std
 	for (PIDLIST_ABSOLUTE pidl : absolute) CoTaskMemFree(pidl);
 	if (FAILED(hr) || !data) return DROPEFFECT_NONE;
 
-	HBITMAP dragImage = AttachDragImage(data, hwnd, imagePath.empty() ? paths.front() : imagePath);
+	HBITMAP dragImage = AttachDragImage(data, hwnd, imagePath.empty() ? paths.front() : imagePath, imagePx);
 
 	DWORD effect = DROPEFFECT_NONE;
 	SHDoDragDrop(hwnd, data, nullptr, DROPEFFECT_COPY | DROPEFFECT_MOVE, &effect);

@@ -11,13 +11,112 @@
 RECT SidebarItemRect(int index)
 {
 	RECT sidebar = SidebarRect();
+	// 滚动条是面板右缘一块 22px 的实心底板（Bookmark 同款），标签行让出这块宽度。
+	int gutter = SidebarScrollVisible() ? SidebarScrollWidth() : 0;
 	int top = sidebar.top + S(8) + index * TabRowH() - g.sidebarScroll;
-	return RECT{ sidebar.left + S(6), top, sidebar.right - S(6), top + TabRowH() };
+	return RECT{ sidebar.left + S(6), top, sidebar.right - S(6) - gutter, top + TabRowH() };
 }
 
 static int SidebarContentH()
 {
 	return S(8) + (int)g.tabs.size() * TabRowH() + S(8);
+}
+
+int SidebarScrollWidth()
+{
+	return S(22);
+}
+
+bool SidebarScrollVisible()
+{
+	RECT sidebar = SidebarRect();
+	return SidebarContentH() > sidebar.bottom - sidebar.top;
+}
+
+// 滑块高度：轨道与内容成比例的平方关系（Bookmark: height*height/content），
+// 最小 S(32)，保证再长的列表也抓得住。
+static int SidebarThumbHeight(int track, int content)
+{
+	return (std::max)(S(32), track * track / (std::max)(1, content));
+}
+
+// 滑块顶部（客户区 y）。拖动期间以像素位置为准，其余时候由滚动量反算。
+// 像素值只在"拖动中"有效：捕获丢了/按键松了但状态没收拾干净时，
+// 绝不能拿一个过期的像素值去画滑块（否则滑块会停在半空）。
+static int SidebarThumbTop()
+{
+	RECT sidebar = SidebarRect();
+	int track = sidebar.bottom - sidebar.top;
+	int content = SidebarContentH();
+	int thumb = SidebarThumbHeight(track, content);
+	if (g.sidebarScrollDrag && g.sidebarScrollThumbY >= 0) return g.sidebarScrollThumbY;
+	int maxScroll = (std::max)(1, content - track);
+	int travel = track - thumb;
+	if (travel <= 0) return sidebar.top;
+	return sidebar.top + travel * g.sidebarScroll / maxScroll;
+}
+
+bool OverSidebarScrollbar(POINT pt)
+{
+	if (!SidebarScrollVisible()) return false;
+	RECT sidebar = SidebarRect();
+	// 和绘制的板子同一个左边界（右缘 1px 是面板分隔线，不归滑块）。
+	int left = sidebar.right - 1 - SidebarScrollWidth();
+	return pt.x >= left && pt.x < sidebar.right - 1
+		&& pt.y >= sidebar.top && pt.y < sidebar.bottom;
+}
+
+void DragSidebarScroll(POINT pt)
+{
+	if (!g.sidebarScrollDrag) return;
+	// 硬闸：左键没有物理按住就什么也不做，并且当场收尾。
+	// 这条是"不按住也会跟着光标走"的根：状态机不能只信消息流，
+	// 消息可能因为捕获丢失（点到别的窗口、系统菜单、Alt+Tab）漏掉一次抬手。
+	if ((GetKeyState(VK_LBUTTON) & 0x8000) == 0)
+	{
+		EndSidebarScrollDrag();
+		return;
+	}
+	RECT sidebar = SidebarRect();
+	int track = sidebar.bottom - sidebar.top;
+	int content = SidebarContentH();
+	int thumb = SidebarThumbHeight(track, content);
+	int travel = track - thumb;
+	int maxScroll = (std::max)(1, content - track);
+	int y = pt.y - sidebar.top - g.sidebarScrollGrab;
+	if (y < 0) y = 0;
+	if (y > travel) y = travel;
+	int beforeScroll = g.sidebarScroll;
+	int beforeThumb = g.sidebarScrollThumbY;
+	g.sidebarScrollThumbY = sidebar.top + y;
+	g.sidebarScroll = travel > 0 ? MulDiv(y, maxScroll, travel) : 0;
+	if ((g.sidebarScroll != beforeScroll || g.sidebarScrollThumbY != beforeThumb) && g.hwnd) { RECT side = SidebarRect(); InvalidateClientRect(&side); }
+}
+
+void BeginSidebarScrollDrag(POINT pt)
+{
+	RECT sidebar = SidebarRect();
+	int track = sidebar.bottom - sidebar.top;
+	int thumb = SidebarThumbHeight(track, SidebarContentH());
+	int thumbTop = SidebarThumbTop();
+	// 按在滑块上：记下抓取偏移，不跳；按在空档：滑块中心立刻对准光标。
+	if (pt.y >= thumbTop && pt.y < thumbTop + thumb) g.sidebarScrollGrab = pt.y - thumbTop;
+	else g.sidebarScrollGrab = thumb / 2;
+	g.sidebarScrollDrag = true;
+	DragSidebarScroll(pt);
+}
+
+void EndSidebarScrollDrag()
+{
+	if (!g.sidebarScrollDrag) return;
+	g.sidebarScrollDrag = false;
+	// 回到"由滚动量反算"：拖动时已经把滚动量按滑块像素算好了，两者一致。
+	g.sidebarScrollThumbY = -1;
+	if (g.hwnd)
+	{
+		RECT side = SidebarRect();
+		InvalidateClientRect(&side);
+	}
 }
 
 void ClampSidebarScroll()
@@ -32,10 +131,21 @@ void ClampSidebarScroll()
 
 void ScrollSidebar(int delta)
 {
+	// 拖动期间不接滚轮：两条路径同时改 sidebarScroll，滑块会被撕开。
+	if (g.sidebarScrollDrag) return;
 	int before = g.sidebarScroll;
 	g.sidebarScroll += delta;
 	ClampSidebarScroll();
-	if (g.sidebarScroll != before && g.hwnd) InvalidateAll();
+	// 滚动量变了，任何遗留的像素锚点都作废（滑块位置回到由滚动量反算）。
+	if (g.sidebarScroll != before)
+	{
+		g.sidebarScrollThumbY = -1;
+		if (g.hwnd)
+		{
+			RECT side = SidebarRect();
+			InvalidateClientRect(&side);
+		}
+	}
 }
 
 void EnsureSidebarVisible(int index)
@@ -55,6 +165,9 @@ int SidebarTabAt(POINT pt)
 	RECT sidebar = SidebarRect();
 	if (pt.x < sidebar.left || pt.x >= sidebar.right || pt.y < sidebar.top || pt.y >= sidebar.bottom)
 		return -1;
+	// 滚动条那块板子盖在标签行上：它下面那一行不算悬停，也不算可点。
+	// 不这么挡的话，光标在板子上上下走会一路点亮被板子盖住的标签，重画还白烧 CPU。
+	if (OverSidebarScrollbar(pt)) return -1;
 	ClampSidebarScroll();
 	int relative = pt.y - sidebar.top - S(8) + g.sidebarScroll;
 	if (relative < 0) return -1;
@@ -117,8 +230,47 @@ void DrawSidebar(HDC dc)
 		RECT iconBox{ box.right - S(24), box.top + (TabRowH() - S(12)) / 2, box.right - S(12), box.top + (TabRowH() + S(12)) / 2 };
 		if (g.tabs[i].locked || g.tabs[i].lockPath)
 			DrawLock(dc, iconBox, g.cDim);
-		else if (hover && g.hoverTabClose == i)
-			DrawWindowGlyph(dc, iconBox, 3, g.cDim);
+		else
+		{
+			// 关闭叉号常驻（第 130 条）。以前只在光标正压在叉上时才画，
+			// 常态等于"这一行没有关闭按钮"——用户的描述就是"和面板一个色，看不见"。
+			// 常态色取"主文字色按行底色混 52%"：选中的白底行、未选的深底行、
+			// 悬停行三种底色上都够看清，又不会抢标签名。
+			const bool closeHot = hover && g.hoverTabClose == i;
+			const COLORREF rowBg = selected ? g.cSurface : (hover ? g.cHover : g.cBg);
+			if (closeHot)
+			{
+				// 悬停时垫一块比图标大 2px 的圆角小方块（资源管理器的标签叉号就是这种垫底），
+				// 再换成主文字色，光标压在哪儿一眼能看到。
+				RECT chip{ iconBox.left - S(2), iconBox.top - S(2),
+					iconBox.right + S(2), iconBox.bottom + S(2) };
+				RoundFill(dc, chip, S(3), Mix(rowBg, g.cText, 16));
+			}
+			DrawWindowGlyph(dc, iconBox, 3, closeHot ? g.cText : Mix(g.cText, rowBg, 52));
+		}
+	}
+
+	// 滚动条：面板右缘一块实心底板 + 滑块，画在标签面板自己的绘制里
+	// （参考 E:\GitHub\C\Bookmark\src\bookmark_app.cpp 的 DrawScrollThumb / DragScrollBar：
+	//  底板用面板同一个底色，滑块用主文字色按 92% 混合，拖动时滑块顶部由像素位置直接决定）。
+	if (SidebarScrollVisible())
+	{
+		int width = SidebarScrollWidth();
+		// 右缘那 1px 是面板自己的分隔线（上面刚画过），板子停在它左边，别把线盖掉。
+		RECT panel{ rc.right - 1 - width, rc.top, rc.right - 1, rc.bottom };
+		Fill(dc, panel, g.cBg);
+
+		int track = rc.bottom - rc.top;
+		int content = SidebarContentH();
+		int thumb = SidebarThumbHeight(track, content);
+		int y = SidebarThumbTop();
+		if (y > rc.bottom - thumb) y = rc.bottom - thumb;
+		if (y < rc.top) y = rc.top;
+
+		RECT bar{ panel.left + S(6), y, panel.right - S(6), y + thumb };
+		// 悬停只提亮，不动位置——实体滚动条也是这样：光标压上去滑块不跳。
+		bool hot = g.sidebarScrollDrag || g.hoverSidebarScroll;
+		Fill(dc, bar, hot ? Mix(g.cBg, g.cText, 58) : Mix(g.cBg, g.cDim, 92));
 	}
 
 	RestoreDC(dc, saved);

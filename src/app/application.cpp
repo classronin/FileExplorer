@@ -62,6 +62,10 @@ void CreatePanes(HWND hwnd)
 	CreatePane(gSplitterPane, hwnd, L"split", DrawSplitterBar);
 	CreatePane(gListPane, hwnd, L"list", DrawListPane);
 	CreatePane(gStatusPane, hwnd, L"status", DrawStatus);
+	// 标签面板从菜单栏下沿一直排到状态栏，会和工具栏 Pane 在左上角重叠。
+	// 显式把它抬到最上层，标签才不会被工具栏那一层的空白底盖住（第 113 条）。
+	SetWindowPos(gSidebarPane.hwnd, HWND_TOP, 0, 0, 0, 0,
+		SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 	// 拖放目标要注册到每一个 Pane：OLE 拖放只认光标下那个窗口。
 	StartFileDropTarget(gChromePane.hwnd);
 	StartFileDropTarget(gSidebarPane.hwnd);
@@ -77,9 +81,17 @@ void LayoutPanes()
 	MovePane(gChromePane, RECT{ 0, 0, client.right, top });
 	MovePane(gSidebarPane, SidebarRect());
 	MovePane(gSplitterPane, SidebarSplitterRect());
+	// 标签面板/分隔条从菜单栏下沿开始，和"工具栏 Pane"在左上角重叠。
+	// 这里每次都显式定一次前后次序（chrome 最下，其次分隔条，标签最上），
+	// 否则重排/换 DPI 之后会露出工具栏那层的空白底，看着像一条残留（第 116 条）。
+	SetWindowPos(gSidebarPane.hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+	SetWindowPos(gSplitterPane.hwnd, gSidebarPane.hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+	SetWindowPos(gChromePane.hwnd, gSplitterPane.hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 	MovePane(gListPane, ListRect());
 	MovePane(gStatusPane, StatusRect());
 	if (gOverlayShown) MovePane(gOverlayPane, client);
+	// 浮层（菜单/面板）永远压在最上面，别被上面的次序调整压到标签下面。
+	if (gOverlayShown) SetWindowPos(gOverlayPane.hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
 void ToggleMaximize(HWND hwnd)
@@ -98,6 +110,7 @@ void DrawAll(HDC dc)
 	DrawChrome(dc);
 	DrawList(dc);
 	DrawPanels(dc);
+	// 删除确认放在最后：它是模态的，要压在菜单/面板/标签拖影之上。
 	DrawConfirm(dc);
 }
 
@@ -341,6 +354,24 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
 			g.pressTab = -1;
 			InvalidateAll();
 		}
+		// 上面这些是"能想到的"，下面是同一类漏洞里漏掉的那几个：
+		// 标签面板滚动条、侧栏分隔条、列表两个滚动条、行内编辑选区。
+		// 少清一个，它就会在捕获被抢走之后继续按"正在拖"处理 WM_MOUSEMOVE——
+		// 表现为：不按鼠标，光标一动列表就跟着走。
+		if (g.sidebarScrollDrag) EndSidebarScrollDrag();
+		if (g.sidebarDrag)
+		{
+			g.sidebarDrag = false;
+			SaveConfig();
+		}
+		if (g.scrollbarGrab) EndScrollbarDrag();
+		if (g.hScrollbarGrab) EndHScrollbarDrag();
+		g.editDragging = false;
+		g.fileDragging = false;
+		g.pressTab = -1;
+		// 这两个是"抬手才收口"的待办：捕获被抢走就不会有对应的抬手了，一并作废。
+		g.pressItem = -1;
+		g.pressItemCtrl = -1;
 		break;
 
 	case WM_DPICHANGED:
@@ -375,14 +406,15 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
 	case WM_MOUSEMOVE:
 	{
 		POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-		if (ConfirmOpen())
-		{
-			ConfirmMouseMove(pt);
-			return 0;
-		}
 		if (FrameResizing())
 		{
 			FrameUpdateResize(pt);
+			return 0;
+		}
+		// 删除确认是模态的：光标只在它自己的两个按钮上做命中，底下的界面不响应。
+		if (ConfirmOpen())
+		{
+			ConfirmMouseMove(pt);
 			return 0;
 		}
 		HandleMouseMove(hwnd, pt, (wParam & MK_LBUTTON) != 0);
@@ -415,15 +447,15 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
 	case WM_LBUTTONDOWN:
 	{
 		POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-		if (ConfirmOpen())
-		{
-			ConfirmLeftClick(pt);
-			return 0;
-		}
 		int edge = FrameEdgeAt(hwnd, pt);
 		if (edge)
 		{
 			FrameBeginResize(hwnd, pt, edge);
+			return 0;
+		}
+		if (ConfirmOpen())
+		{
+			ConfirmLeftClick(pt);
 			return 0;
 		}
 		HandleLeftDown(hwnd, pt);
@@ -446,7 +478,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
 	case WM_LBUTTONDBLCLK:
 	{
 		POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-		if (ConfirmOpen()) return 0;
 		if (g.inlineOpen) return 0;
 		// 弹层开着的时候双击不许"穿透"到列表上把条目打开：
 		// 真实菜单窗口有自己的捕获，第一下点击只会关掉菜单。
@@ -481,20 +512,16 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
 	case WM_RBUTTONUP:
 	{
 		POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-		if (ConfirmOpen())
-		{
-			ConfirmKeyDown(VK_ESCAPE);
-			return 0;
-		}
+		if (ConfirmOpen()) return 0;
 		HandleRightDown(hwnd, pt);
 		return 0;
 	}
 
 	case WM_MOUSEWHEEL:
 	{
-		if (ConfirmOpen()) return 0;
 		int delta = GET_WHEEL_DELTA_WPARAM(wParam);
 		CloseHoverTip();
+		if (ConfirmOpen()) return 0;
 		POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
 		ScreenToClient(hwnd, &pt);
 		if (PanelOpen())
@@ -505,7 +532,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
 		RECT sidebar = SidebarRect();
 		if (InRect(sidebar, pt))
 		{
-			ScrollSidebar(-delta / WHEEL_DELTA * TabRowH());
+			// 按像素走：`delta / WHEEL_DELTA` 是整数除法，±60 这类半格会被吞成 0，
+			// 精密触控板一格一格推就会"完全不动"。先用乘法再用 MulDiv。
+			ScrollSidebar(-MulDiv(delta, TabRowH(), WHEEL_DELTA));
 			UpdateHover(pt);
 			return 0;
 		}
@@ -526,6 +555,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
 		bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
 		bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
 
+		// 删除确认优先于一切：Esc 取消、Enter 默认"是"（同 Explorer 的默认按钮）。
 		if (ConfirmOpen())
 		{
 			ConfirmKeyDown(wParam);
@@ -649,6 +679,19 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
 		}
 		if (wParam == kTimerWatch)
 		{
+			// 只能在真的还没跑完时更新；删除不在这里——删除是系统自己的进度窗口
+			// 加"取消"按钮，我们不再编一个只涨不落的秒数（第 120 条）。
+			if (g.shellOps > 0 && !g.shellOpLabel.empty())
+			{
+				uint64_t now = GetTickCount64();
+				uint64_t seconds = now > g.shellOpStart ? (now - g.shellOpStart) / 1000 : 0;
+				if (seconds >= 3)
+				{
+					wchar_t text[128];
+					swprintf_s(text, L"%s… 已 %llu 秒", g.shellOpLabel.c_str(), (unsigned long long)seconds);
+					SetStatus(text);
+				}
+			}
 			// 图标视图里给"只拿到图标兜底"的媒体文件再要一次真缩略图。
 			// 视频抽帧第一次失败很常见，这里每秒给一次重试机会。
 			RequestVisibleThumbs();
@@ -675,6 +718,14 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
 		{
 			if (!gDirChangePending) return 0;
 			KillTimer(hwnd, kTimerDirChange);
+			if (g.shellOps > 0 || g.shellModal)
+			{
+				// 后台正在整批删/移/复制，或删除正由系统窗口跑着：这次重扫没有意义，
+				// 收尾时统一刷一次。
+				gDirChangePending = false;
+				gDirChangeFull = false;
+				return 0;
+			}
 			if (ConfirmOpen() || g.inlineOpen)
 			{
 				SetTimer(hwnd, kTimerDirChange, 500, nullptr);
@@ -734,12 +785,34 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
 		Refresh(false, true, false);
 		return 0;
 
+	case kMsgFileOp:
+		// 后台移动/复制结束。
+		HandleShellOpMessage(lParam);
+		return 0;
+
+	case kMsgFastRecycle:
+		// 删除快路（自己写回收站）结束：收尾 + 剩下的交回 Windows。
+		HandleFastRecycleMessage(lParam);
+		return 0;
+
+	case kMsgUndoDone:
+		// 后台撤销/重做结束：改栈、挪缩略图缓存、选中、刷新都在这里做。
+		HandleUndoDone(lParam);
+		return 0;
+
+	case kMsgDropDownload:
+		HandleDropDownloadMessage(lParam);
+		return 0;
+
 	case kMsgShell:
 		if (HandleShellChangeNotify(wParam, lParam))
 			RefreshIcons();
 		return 0;
 
 	case kMsgDirChange:
+		// 后台整批文件操作（移动/复制）或系统删除窗口正在跑，会产生成千上万条通知。它们全是
+		// 同一次操作自己弄出来的，正好又是"一边删一边整页重扫"的来路，这里一律不接（第 113 条）。
+		if (g.shellOps > 0 || g.shellModal) return 0;
 		// 子目录里发生增删（例如在外部删掉某文件夹里的文件）：只作废该文件夹缩略图，
 		// 不重扫当前列表，Windows 资源管理器里那种「文件夹预览变了」能对上。
 		if (wParam == 2)

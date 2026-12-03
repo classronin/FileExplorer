@@ -33,24 +33,28 @@ RECT MenuBarRect()
 	return RECT{ 0, TitleH(), rc.right, TitleH() + MenuH() };
 }
 
+// 工具栏只占"视图面板"那一段宽度（第 113 条）：左边让给标签面板，
+// 所以起点是侧栏 + 分隔线，而不是 0。侧栏自己往上长到菜单栏下沿。
 RECT ToolbarRect()
 {
 	RECT rc = ClientRect();
 	int top = TitleH() + MenuH();
-	return RECT{ 0, top, rc.right, top + ToolbarH() };
+	int left = SidebarW() + SplitterW();
+	return RECT{ left, top, rc.right, top + ToolbarH() };
 }
 
 RECT SidebarRect()
 {
 	RECT rc = ClientRect();
-	return RECT{ 0, TitleH() + MenuH() + ToolbarH(), SidebarW(), rc.bottom - StatusH() };
+	// 侧栏一通到底：状态栏只占视图那段宽度，左边这块归标签面板（资源管理器的样子）。
+	return RECT{ 0, TitleH() + MenuH(), SidebarW(), rc.bottom };
 }
 
 RECT SidebarSplitterRect()
 {
 	RECT rc = ClientRect();
 	int left = SidebarW();
-	return RECT{ left, TitleH() + MenuH() + ToolbarH(), left + SplitterW(), rc.bottom - StatusH() };
+	return RECT{ left, TitleH() + MenuH(), left + SplitterW(), rc.bottom };
 }
 
 RECT ListRect()
@@ -62,7 +66,8 @@ RECT ListRect()
 RECT StatusRect()
 {
 	RECT rc = ClientRect();
-	return RECT{ 0, rc.bottom - StatusH(), rc.right, rc.bottom };
+	// 状态栏的左边界就是视图（列表）的左边界；左边让给标签面板，不再铺满整窗。
+	return RECT{ SidebarW() + SplitterW(), rc.bottom - StatusH(), rc.right, rc.bottom };
 }
 
 RECT ContentRect()

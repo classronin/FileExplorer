@@ -112,6 +112,8 @@ static const int kTipLineMax = 620;
 
 void TipLines(HDC dc, std::vector<std::wstring>& lines, int& width)
 {
+	// 宽度统一走 MeasureText（内部常驻 MeasureDc），这里不需要调用方的 DC。
+	(void)dc;
 	lines.clear();
 	width = 0;
 	if (!gTipAddressMode)
@@ -303,7 +305,7 @@ void HideTip()
 bool HoverTipBlocked()
 {
 	if (!g.hwnd) return true;
-	if (PanelOpen() || ConfirmOpen() || EntityPanelOpen() || g.inlineOpen) return true;
+	if (PanelOpen() || EntityPanelOpen() || ConfirmOpen() || g.inlineOpen) return true;
 	if (g.dragTabActive || g.marqueeActive || g.dragItem >= 0) return true;
 	// topmost popup 只在主窗口是前台时出现，被切到后台就不要再弹。
 	if (GetForegroundWindow() != g.hwnd) return true;

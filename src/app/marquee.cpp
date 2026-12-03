@@ -154,7 +154,7 @@ void StartMarquee(HWND hwnd, POINT pt, bool add)
 		// 不重画的话旧高亮会一直留到鼠标移过去为止。
 		if (hwnd) InvalidateAll();
 	}
-	SetCapture(hwnd);
+	if (hwnd) SetCapture(hwnd);
 	UpdateMarquee(hwnd, pt);
 }
 

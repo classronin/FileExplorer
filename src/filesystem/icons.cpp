@@ -103,11 +103,11 @@ int CachedIconIndex(const Entry& entry, bool large)
 		// 可执行文件、快捷方式、图标文件的图标与具体文件有关，不能按扩展名合并。
 		if (ext == L".exe" || ext == L".lnk" || ext == L".ico")
 		{
-			std::wstring key = (large ? L"P|L|" : L"P|S|") + entry.path;
-			auto found = gPathIconCache.find(key);
+			std::wstring pathKey = (large ? L"P|L|" : L"P|S|") + entry.path;
+			auto found = gPathIconCache.find(pathKey);
 			if (found != gPathIconCache.end()) return found->second;
 			int index = ShellIconIndex(entry.path, large);
-			gPathIconCache[key] = index;
+			gPathIconCache[pathKey] = index;
 			return index;
 		}
 		key = large ? ext + L"L" : ext;
