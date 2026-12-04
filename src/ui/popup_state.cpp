@@ -328,6 +328,11 @@ void ClosePanels()
 	panel.hoverControl = 0;
 	panel.addressEntries.clear();
 	panel.addressScroll = 0;
+	// 二级菜单跟着一级菜单一起收，不能留一个孤儿浮在那里（第 157 条）。
+	panel.subOpen = false;
+	panel.subParent = -1;
+	panel.subItems.clear();
+	panel.subHover = -1;
 	if (g.hwnd) InvalidateAll();
 }
 void DrawPanelFrame(HDC dc, RECT rect)

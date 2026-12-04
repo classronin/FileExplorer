@@ -77,6 +77,11 @@ void UndoLast();
 void RedoLast();
 bool DoRename(int entryIndex, const std::wstring& newName);
 bool DoNewFolder(const std::wstring& name);
+// 新建 Markdown 文档：建 "<名字>.md" 空文件，返回落地的全路径。
+bool DoNewMarkdown(std::wstring& createdPath);
+// 给第 entryIndex 项在当前目录建快捷方式：名字 "<名> - 快捷方式.lnk"（文件先去扩展名），
+// 记撤销 kind 8（撤销=删 .lnk，重做=按记下的目标重建），第 162 条。
+bool DoCreateShortcut(int entryIndex);
 void DrawAll(HDC dc);
 // 光标闪烁表跟着焦点走：有输入焦点才挂 530ms 表，失焦立即摘掉。
 // 出处：Scintilla Editor.cxx:1470-1483 的 ShowCaretAtCurrentPosition() 只在 hasFocus 时
@@ -95,7 +100,8 @@ void SetThemeMode(int mode);
 // 右键"打开新标签"：目录在本目录开新标签；文件开它所在目录的新标签并选中它。
 void OpenSelectionInNewTab();
 // 同上，但目标由调用方给定（右键菜单打开时就算好，避免点击时选中状态已变）。
-void OpenPathInNewTab(const std::wstring& path, bool isDir);
+// remark：新标签自带的备注（"打开常用位置"用它写子菜单名，第 164 条）。
+void OpenPathInNewTab(const std::wstring& path, bool isDir, const std::wstring& remark = std::wstring());
 // "在新标签里"会落在哪个目录（目录=它自己，文件=它所在目录）。
 bool NewTabTargetDir(const std::wstring& path, bool isDir, std::wstring& dir);
 // 交给系统资源管理器：文件=父目录并选中它，目录=打开目录，多选=当前目录。
@@ -106,6 +112,10 @@ std::vector<int> OpenWithAppsFor(const std::wstring& ext);
 void LaunchWithApp(int appIndex, const std::wstring& path);
 bool AddOpenWithApp(const std::wstring& ext, HWND owner);
 void RemoveOpenWithApp(int appIndex);
+// 把一张图片设成桌面背景：SystemParametersInfoW(SPI_SETDESKWALLPAPER)（第 165 条）。
+bool SetDesktopWallpaperFromFile(const std::wstring& path);
+// 这张图能不能当壁纸：只认系统壁纸管线吃得下的扩展名（第 165 条）。
+bool CanSetAsWallpaper(const std::wstring& name);
 // 7-Zip：只拼命令、起 7zG.exe，界面/进度/覆盖冲突由 7-Zip 自己的窗口负责。
 bool ArchiveGuiReady();
 bool ArchiveFmReady();

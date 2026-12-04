@@ -17,7 +17,8 @@ void OpenMenu(const std::vector<PanelItem>& items, const RECT& anchor, int sourc
 	{
 		if (item.separator) continue;
 		SIZE size = MeasureText(item.label, g.fontUi);
-		int need = size.cx + S(58);
+		// 带子项的项右边要画 ">"，文字区多让出 18px（第 157 条）。
+		int need = size.cx + (item.children.empty() ? S(58) : S(76));
 		if (need > width) width = need;
 	}
 
@@ -29,6 +30,10 @@ void OpenMenu(const std::vector<PanelItem>& items, const RECT& anchor, int sourc
 	OpenPanel(PMenu);
 	panel.items = items;
 	panel.hover = -1;
+	panel.subOpen = false;
+	panel.subParent = -1;
+	panel.subItems.clear();
+	panel.subHover = -1;
 	panel.source = source;
 	panel.tabIndex = tabIndex;
 	PlacePanel(width, height, anchor);
@@ -118,6 +123,19 @@ void OpenSidebarMenu(const RECT& anchor, int tabIndex)
 		items.push_back({ pathLocked ? L"解锁路径" : L"锁定路径", CmdTabLockPath, false, false });
 	}
 	items.push_back({ L"新建标签", CmdTabNew, false, false });
+	// "打开常用位置 >"贴着"新建标签"放（第 163 条）：两者都是"开一个新标签"，
+	// 区别只是落点——一个是当前目录，一个是系统已知文件夹。
+	// 名字不用"打开位置"：那句话在标签面板里更像"打开这个标签所在的位置"，容易被读成定位；
+	// 也不用"快速访问"：那是资源管理器的侧栏词，这里只是一个子菜单。
+	PanelItem places;
+	places.label = L"打开常用位置";
+	for (int id = 0; id < KnownPlaceCount(); ++id)
+	{
+		// 文件夹不存在（重定向失败/被删）就不给这一条，不留点了没反应的项。
+		if (KnownPlacePath(id).empty()) continue;
+		places.children.push_back({ KnownPlaceLabel(id), CmdOpenKnownFolder, false, false, true, id });
+	}
+	if (!places.children.empty()) items.push_back(places);
 	if (tabIndex >= 0 && tabIndex < (int)g.tabs.size())
 		items.push_back({ L"关闭标签", CmdTabClose, false, false });
 	items.push_back({ L"", 0, false, true });
@@ -154,25 +172,38 @@ void OpenListMenu(const RECT& anchor)
 			_wcsicmp(dir.c_str(), g.path.c_str()) != 0;
 	}
 
+	// 一级菜单的顺序按用户给的设计定死（第 162 条）：
+	//   打开 / 打开方式 / 7-Zip / ─ / 剪切 复制 / ─ / 创建快捷方式 删除 重命名 /
+	//   ─ / 在资源管理器中打开 / ─ / 新建 / 属性
+	// "粘贴"不放在条目上：条目右键的"粘贴"只能解释成"粘到这一项里面"，
+	// 那层语义既不属于资源管理器，也容易误操作；粘贴只留在空白处（见 OpenBackgroundMenu）。
 	std::vector<PanelItem> items;
 	items.push_back({ L"打开", CmdOpen, false, false });
 	if (canNewTab) items.push_back({ L"打开新标签", CmdOpenNewTab, false, false });
 	if (single && index >= 0 && index < (int)g.entries.size() && !g.entries[index].isDir &&
 		!OpenWithExtForEntry(index).empty())
-		items.push_back({ L"打开方式", CmdOpenWith, false, false });
-	items.push_back({ L"", 0, false, true });
-	if (!drives)
 	{
-		items.push_back({ L"复制", CmdCopy, false, false });
-		items.push_back({ L"剪切", CmdCut, false, false });
-		items.push_back({ L"粘贴", CmdPaste, false, false, !g.clip.empty() });
-		items.push_back({ L"", 0, false, true });
-		items.push_back({ L"删除", CmdDelete, false, false });
-		items.push_back({ L"重命名", CmdRename, false, false, single });
-		items.push_back({ L"新建目录", CmdNewFolder, false, false });
-		items.push_back({ L"", 0, false, true });
+		// "打开方式 >"：列出这个扩展名登记过的应用，末尾一条"添加应用…"（第 159 条）。
+		// 原来那个贴着菜单右侧的独立面板（POpenWith）已经删掉，改走二级菜单。
+		panel.openWithPath = g.entries[index].path;
+		panel.openWithExt = OpenWithExtForEntry(index);
+		PanelItem openWith;
+		openWith.label = L"打开方式";
+		for (int app : OpenWithAppsFor(panel.openWithExt))
+			openWith.children.push_back({ g.openWith[app].name, CmdOpenWithApp, false, false, true, app });
+		if (!openWith.children.empty())
+			openWith.children.push_back({ L"", 0, false, true });
+		openWith.children.push_back({ L"添加应用…", CmdOpenWithAdd, false, false });
+		items.push_back(openWith);
 	}
-	items.push_back({ L"属性", CmdProperties, false, false });
+
+	// "设置为桌面背景"（第 165 条）：只对单张图片给。位置放在"打开方式"之后、"7-Zip"之前——
+	// 它和"打开方式"同属"拿这张图做什么"这一类，和压缩包无关，别混进 7-Zip 那一组。
+	if (single && index >= 0 && index < (int)g.entries.size() && !g.entries[index].isDir &&
+		CanSetAsWallpaper(g.entries[index].name))
+	{
+		items.push_back({ L"设置为桌面背景", CmdSetWallpaper, false, false });
+	}
 
 	// 7-Zip 三条：只对单选生效（名字要写进菜单）。没有 7zG.exe 就整组不出现，
 	// 不给"灰条"——一组都点不动的灰行只是脏。
@@ -190,12 +221,35 @@ void OpenListMenu(const RECT& anchor)
 	}
 	if (!zipItems.empty())
 	{
-		items.push_back({ L"", 0, false, true });
-		items.insert(items.end(), zipItems.begin(), zipItems.end());
+		// 和资源管理器一致：一级菜单只有 "7-Zip"，压上去向右展开那三条（第 157 条）。
+		PanelItem group;
+		group.label = L"7-Zip";
+		group.children = zipItems;
+		items.push_back(group);
 	}
 
 	items.push_back({ L"", 0, false, true });
-	items.push_back({ L"在资源管理器中打开", CmdOpenInExplorer, false, false });
+	if (!drives)
+	{
+		// 顺序照资源管理器（Win10 中文版）：剪切在前、复制在后。
+		items.push_back({ L"剪切", CmdCut, false, false });
+		items.push_back({ L"复制", CmdCopy, false, false });
+		items.push_back({ L"", 0, false, true });
+		// "创建快捷方式"：对选中的那一项建 .lnk（第 162 条）。多选时灰掉。
+		items.push_back({ L"创建快捷方式", CmdCreateShortcut, false, false, single });
+		items.push_back({ L"删除", CmdDelete, false, false });
+		items.push_back({ L"重命名", CmdRename, false, false, single });
+		items.push_back({ L"", 0, false, true });
+		items.push_back({ L"在资源管理器中打开", CmdOpenInExplorer, false, false });
+		items.push_back({ L"", 0, false, true });
+		// "新建 >"：和资源管理器一样收成二级菜单（第 158 条）。
+		PanelItem createItem;
+		createItem.label = L"新建";
+		createItem.children.push_back({ L"新文件夹", CmdNewFolder, false, false });
+		createItem.children.push_back({ L"MD 文件", CmdNewMarkdown, false, false });
+		items.push_back(createItem);
+	}
+	items.push_back({ L"属性", CmdProperties, false, false });
 	OpenMenu(items, anchor, 2, -1);
 }
 
@@ -203,17 +257,29 @@ void OpenListMenu(const RECT& anchor)
 // （慢，还得跟着第三方扩展的脾气走），现在整条 Shell 菜单链已经删掉。
 void OpenBackgroundMenu(const RECT& anchor)
 {
+	// 空白处菜单（第 162 条）：粘贴 / ─ / 在资源管理器中打开 / ─ / 新建 / ─ / 属性。
+	// "刷新"整条删掉：F5 已经够用，重复一项只是多一个要维护的入口（用户明确要求移除）。
+	const bool drives = DrivesView();
 	std::vector<PanelItem> items;
-	items.push_back({ L"刷新", CmdRefresh, false, false });
-	// 驱动器视图是虚拟目录：不能在这里新建目录，也没有"属性"可看。
-	if (!DrivesView())
+	// 剪贴板空着就是灰的：这条命令此刻确实没有可粘的东西（第 162 条）。
+	// 驱动器视图是虚拟目录，粘贴无处可落，同样灰掉。
+	items.push_back({ L"粘贴", CmdPaste, false, false, !drives && !g.clip.empty() });
+	items.push_back({ L"", 0, false, true });
+	items.push_back({ L"在资源管理器中打开", CmdOpenInExplorer, false, false });
+	items.push_back({ L"", 0, false, true });
+	// 驱动器视图是虚拟目录：不能在这里新建目录。
+	if (!drives)
 	{
-		items.push_back({ L"新建目录", CmdNewFolder, false, false });
+		PanelItem createItem;
+		createItem.label = L"新建";
+		createItem.children.push_back({ L"新文件夹", CmdNewFolder, false, false });
+		createItem.children.push_back({ L"MD 文件", CmdNewMarkdown, false, false });
+		items.push_back(createItem);
 		items.push_back({ L"", 0, false, true });
-		items.push_back({ L"属性", CmdFolderProps, false, false });
-		items.push_back({ L"", 0, false, true });
-		items.push_back({ L"在资源管理器中打开", CmdOpenInExplorer, false, false });
 	}
+	// 驱动器视图没有"当前文件夹"可看属性，这一项灰掉而不是藏掉：
+	// 菜单位置稳定，用户不会因为少一行去猜。
+	items.push_back({ L"属性", CmdFolderProps, false, false, !drives });
 	OpenMenu(items, anchor, 6, -1);
 }
 
@@ -226,350 +292,44 @@ void OpenDetailsHeaderMenu(const RECT& anchor)
 	items.push_back({ L"时长", CmdColDuration, g.detailsShowDuration, false });
 	OpenMenu(items, anchor, 5, -1);
 }
-// ---------------------------------------------------------------------------
-//  打开方式（POpenWith）：贴着右键菜单项右侧展开的一列，带滚动、带删除 ×
-// ---------------------------------------------------------------------------
-static int OpenWithRowH(const OpenWithRow& row) { return row.separator ? S(9) : S(28); }
-
-static int OpenWithContentH()
+static void DrawMenuItems(HDC dc, const std::vector<PanelItem>& items, const RECT& box, int hover)
 {
-	int height = S(8);
-	for (const OpenWithRow& row : panel.openWithRows) height += OpenWithRowH(row);
-	return height;
-}
-
-static int OpenWithMaxH()
-{
-	RECT client = ClientRect();
-	int limit = client.bottom * 3 / 5;
-	if (limit < S(140)) limit = S(140);
-	return limit;
-}
-
-static void OpenWithLayout();
-static void RebuildOpenWithRows();
-
-static int OpenWithRowAt(int y)
-{
-	int top = panel.openWithRect.top + S(4) - panel.openWithScroll;
-	for (int i = 0; i < (int)panel.openWithRows.size(); ++i)
+	int y = box.top + S(4);
+	for (int i = 0; i < (int)items.size(); ++i)
 	{
-		int height = OpenWithRowH(panel.openWithRows[i]);
-		if (y >= top && y < top + height) return panel.openWithRows[i].separator ? -1 : i;
-		top += height;
-	}
-	return -1;
-}
-
-static void OpenWithLayout()
-{
-	RECT client = ClientRect();
-	int width = S(180);
-	HDC dc = GetDC(g.hwnd);
-	if (dc)
-	{
-		HGDIOBJ old = SelectObject(dc, g.fontUi);
-		for (const OpenWithRow& row : panel.openWithRows)
-		{
-			if (row.separator || row.label.empty()) continue;
-			SIZE size{};
-			if (GetTextExtentPoint32W(dc, row.label.c_str(), (int)row.label.size(), &size) &&
-				size.cx + S(76) > width)
-				width = size.cx + S(76);
-		}
-		SelectObject(dc, old);
-		ReleaseDC(g.hwnd, dc);
-	}
-	if (width > S(460)) width = S(460);
-
-	int content = OpenWithContentH();
-	int height = content;
-	int limit = OpenWithMaxH();
-	if (height > limit) height = limit;
-
-	RECT anchor = panel.openWithAnchor;
-	int left = anchor.right - S(2);
-	int top = anchor.top - S(4);
-	if (left + width > client.right - S(6)) left = anchor.left - width + S(2);
-	if (left < S(6)) left = S(6);
-	if (left + width > client.right - S(6)) left = client.right - width - S(6);
-	if (top + height > client.bottom - S(6)) top = client.bottom - height - S(6);
-	if (top < S(6)) top = S(6);
-
-	panel.openWithRect = RECT{ left, top, left + width, top + height };
-	panel.rect = panel.openWithRect;
-
-	int maxScroll = content - height;
-	if (maxScroll < 0) maxScroll = 0;
-	if (panel.openWithScroll > maxScroll) panel.openWithScroll = maxScroll;
-	if (panel.openWithScroll < 0) panel.openWithScroll = 0;
-}
-
-void OpenOpenWithPanel(const RECT& anchor, int entryIndex)
-{
-	if (entryIndex < 0 || entryIndex >= (int)g.entries.size()) return;
-	const Entry entry = g.entries[entryIndex];
-	std::wstring ext = OpenWithExtForEntry(entryIndex);
-	if (ext.empty()) return;   // 目录没有"打开方式"
-
-	panel.openWithAnchor = anchor;
-	panel.openWithEntry = entryIndex;
-	panel.openWithPath = entry.path;
-	panel.openWithExt = ext;
-	panel.openWithHover = -1;
-	panel.openWithHotClose = -1;
-	panel.openWithScroll = 0;
-	RebuildOpenWithRows();
-	OpenWithLayout();
-	OpenPanel(POpenWith);
-	if (g.hwnd) InvalidateAll();
-}
-
-static void RebuildOpenWithRows()
-{
-	panel.openWithRows.clear();
-	for (int app : OpenWithAppsFor(panel.openWithExt))
-	{
-		OpenWithRow row;
-		row.label = g.openWith[app].name;
-		row.app = app;
-		panel.openWithRows.push_back(row);
-	}
-
-	OpenWithRow separator;
-	separator.separator = true;
-	panel.openWithRows.push_back(separator);
-
-	OpenWithRow add;
-	add.label = L"添加应用…";
-	add.action = 1;
-	panel.openWithRows.push_back(add);
-}
-
-void DrawOpenWith(HDC dc)
-{
-	RECT rect = panel.openWithRect;
-	DrawPanelFrame(dc, rect);
-
-	RECT inner = rect;
-	inner.left += S(2);
-	inner.right -= S(2);
-	int saved = SaveDC(dc);
-	IntersectClipRect(dc, inner.left, inner.top, inner.right, inner.bottom);
-
-	int y = rect.top + S(4) - panel.openWithScroll;
-	for (int i = 0; i < (int)panel.openWithRows.size(); ++i)
-	{
-		const OpenWithRow& row = panel.openWithRows[i];
-		int height = OpenWithRowH(row);
-		if (row.separator)
-		{
-			if (y + height > rect.top + S(4) && y < rect.bottom - S(4))
-				Line(dc, rect.left + S(10), y + S(4), rect.right - S(10), y + S(4), g.cBorder);
-			y += height;
-			continue;
-		}
-
-		RECT box{ rect.left + S(4), y, rect.right - S(4), y + height };
-		if (panel.openWithHover == i && row.app >= 0)
-			RoundFill(dc, box, S(3), g.cHover);
-
-		RECT close{ box.right - S(24), box.top, box.right, box.bottom };
-		if (panel.openWithHotClose == i && row.app >= 0)
-			RoundFill(dc, close, S(3), g.cHover);
-
-		int reserved = row.app >= 0 ? S(30) : S(10);
-		RECT text{ box.left + S(12), box.top, box.right - reserved, box.bottom };
-		bool actionRow = row.action != 0;
-		Text(dc, row.label, text, actionRow ? g.cDim : g.cText, g.fontUi,
-			DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-
-		// 每一行应用右侧一个 ×：任何能加的东西必须能删。
-		if (row.app >= 0)
-		{
-			int cx = close.left + (close.right - close.left) / 2;
-			int cy = close.top + (close.bottom - close.top) / 2;
-			int arm = S(4);
-			COLORREF color = panel.openWithHotClose == i ? g.cText : g.cDim;
-			Line(dc, cx - arm, cy - arm, cx + arm, cy + arm, color);
-			Line(dc, cx + arm, cy - arm, cx - arm, cy + arm, color);
-		}
-		y += height;
-	}
-	RestoreDC(dc, saved);
-
-	if (OpenWithContentH() > (rect.bottom - rect.top))
-	{
-		// 有滚动时画一条细指示条，避免"下面的应用看不见"。
-		int track = rect.bottom - rect.top - S(8);
-		int content = OpenWithContentH();
-		int barH = track * (rect.bottom - rect.top) / content;
-		if (barH < S(20)) barH = S(20);
-		int travel = track - barH;
-		int maxScroll = content - (rect.bottom - rect.top);
-		int offset = maxScroll <= 0 ? 0 : panel.openWithScroll * travel / maxScroll;
-		RECT bar{ rect.right - S(5), rect.top + S(4) + offset, rect.right - S(3),
-			rect.top + S(4) + offset + barH };
-		RoundFill(dc, bar, S(1), Mix(g.cSurface, g.cText, 40));
-	}
-}
-
-void OpenWithMouseMove(POINT pt)
-{
-	int index = OpenWithRowAt(pt.y);
-	panel.openWithHover = index;
-	int hotClose = -1;
-	if (index >= 0)
-	{
-		RECT rect = panel.openWithRect;
-		if (pt.x >= rect.right - S(28)) hotClose = index;
-	}
-	panel.openWithHotClose = hotClose;
-	if (g.hwnd) InvalidateAll();
-}
-
-bool OpenWithClick(POINT pt)
-{
-	RECT rect = panel.openWithRect;
-	if (pt.x < rect.left || pt.x >= rect.right || pt.y < rect.top || pt.y >= rect.bottom)
-	{
-		ClosePanels();
-		return true;
-	}
-
-	int index = OpenWithRowAt(pt.y);
-	if (index < 0) return true;
-
-	OpenWithRow row = panel.openWithRows[index];
-	std::wstring path = panel.openWithPath;
-	std::wstring ext = panel.openWithExt;
-	bool onClose = pt.x >= rect.right - S(28);
-
-	if (row.app >= 0)
-	{
-		if (onClose)
-		{
-			RemoveOpenWithApp(row.app);
-			RebuildOpenWithRows();
-			panel.openWithHover = -1;
-			panel.openWithHotClose = -1;
-			panel.openWithScroll = 0;
-			OpenWithLayout();
-			if (g.hwnd) InvalidateAll();
-			return true;
-		}
-		ClosePanels();
-		LaunchWithApp(row.app, path);
-		return true;
-	}
-
-	if (row.action == 1)
-	{
-		bool had = AddOpenWithApp(ext, g.hwnd);
-		if (had)
-		{
-			RebuildOpenWithRows();
-			panel.openWithHover = -1;
-			panel.openWithHotClose = -1;
-			panel.openWithScroll = 0;
-			OpenWithLayout();
-			if (g.hwnd) InvalidateAll();
-			return true;
-		}
-		ClosePanels();
-		if (g.hwnd) InvalidateAll();
-		return true;
-	}
-
-	return true;
-}
-
-bool OpenWithKey(WPARAM vk)
-{
-	int count = (int)panel.openWithRows.size();
-	if (count == 0) return true;
-	if (vk == VK_DOWN || vk == VK_UP)
-	{
-		int start = panel.openWithHover;
-		for (int step = 0; step < count; ++step)
-		{
-			start += (vk == VK_DOWN) ? 1 : -1;
-			if (start < 0) start = count - 1;
-			if (start >= count) start = 0;
-			if (!panel.openWithRows[start].separator)
-			{
-				panel.openWithHover = start;
-				break;
-			}
-		}
-		if (g.hwnd) InvalidateAll();
-		return true;
-	}
-	if (vk == VK_RETURN && panel.openWithHover >= 0 && panel.openWithHover < count)
-	{
-		OpenWithRow row = panel.openWithRows[panel.openWithHover];
-		std::wstring path = panel.openWithPath;
-		std::wstring ext = panel.openWithExt;
-		if (row.app >= 0)
-		{
-			ClosePanels();
-			LaunchWithApp(row.app, path);
-		}
-		else if (row.action == 1)
-		{
-			if (AddOpenWithApp(ext, g.hwnd))
-			{
-				RebuildOpenWithRows();
-				OpenWithLayout();
-				if (g.hwnd) InvalidateAll();
-			}
-			else
-			{
-				ClosePanels();
-			}
-		}
-		return true;
-	}
-	return false;
-}
-
-void OpenWithWheel(int delta)
-{
-	int content = OpenWithContentH();
-	int view = panel.openWithRect.bottom - panel.openWithRect.top;
-	int maxScroll = content - view;
-	if (maxScroll <= 0) return;
-	panel.openWithScroll -= delta / WHEEL_DELTA * S(28);
-	if (panel.openWithScroll > maxScroll) panel.openWithScroll = maxScroll;
-	if (panel.openWithScroll < 0) panel.openWithScroll = 0;
-	panel.openWithHover = -1;
-	panel.openWithHotClose = -1;
-	if (g.hwnd) InvalidateAll();
-}
-
-void DrawMenu(HDC dc)
-{
-	DrawPanelFrame(dc, panel.rect);
-	int y = panel.rect.top + S(4);
-	for (int i = 0; i < (int)panel.items.size(); ++i)
-	{
-		const PanelItem& item = panel.items[i];
+		const PanelItem& item = items[i];
 		if (item.separator)
 		{
-			Line(dc, panel.rect.left + S(10), y + S(4), panel.rect.right - S(10), y + S(4), g.cBorder);
+			Line(dc, box.left + S(10), y + S(4), box.right - S(10), y + S(4), g.cBorder);
 			y += S(9);
 			continue;
 		}
-		RECT row{ panel.rect.left + S(4), y, panel.rect.right - S(4), y + S(28) };
-		if (item.enabled && panel.hover == i)
+		RECT row{ box.left + S(4), y, box.right - S(4), y + S(28) };
+		if (item.enabled && hover == i)
 			RoundFill(dc, row, S(3), g.cHover);
 
 		RECT tick{ row.left + S(4), row.top, row.left + S(24), row.bottom };
 		if (item.checked) DrawTick(dc, tick, g.cAccent);
 
-		RECT text{ row.left + S(28), row.top, row.right - S(8), row.bottom };
+		RECT text{ row.left + S(28), row.top, row.right - (item.children.empty() ? S(8) : S(24)), row.bottom };
 		Text(dc, item.label, text, item.enabled ? g.cText : g.cDim, g.fontUi, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+		if (!item.children.empty())
+		{
+			RECT arrow{ row.right - S(22), row.top, row.right - S(6), row.bottom };
+			DrawChevronSmall(dc, arrow, 1, item.enabled ? g.cText : g.cDim);
+		}
 		y += S(28);
+	}
+}
+
+void DrawMenu(HDC dc)
+{
+	DrawPanelFrame(dc, panel.rect);
+	DrawMenuItems(dc, panel.items, panel.rect, panel.hover);
+	if (panel.subOpen)
+	{
+		DrawPanelFrame(dc, panel.subRect);
+		DrawMenuItems(dc, panel.subItems, panel.subRect, panel.subHover);
 	}
 }
 
@@ -665,23 +425,98 @@ static RECT MenuRowRect(int index)
 	return RECT{ panel.rect.left, top, panel.rect.right, top + height };
 }
 
+// ---------------------------------------------------------------------------
+//  二级菜单（第 157 条）
+// ---------------------------------------------------------------------------
+static bool HasSubmenu(const PanelItem& item) { return !item.children.empty(); }
+
+static int MenuItemsHeight(const std::vector<PanelItem>& items)
+{
+	int height = S(8);
+	for (const PanelItem& item : items) height += item.separator ? S(9) : S(28);
+	return height + S(6);
+}
+
+static int MenuItemsWidth(const std::vector<PanelItem>& items, int extra)
+{
+	int width = S(150);
+	for (const PanelItem& item : items)
+	{
+		if (item.separator) continue;
+		SIZE size = MeasureText(item.label, g.fontUi);
+		int need = size.cx + extra;
+		if (need > width) width = need;
+	}
+	return width;
+}
+
+void CloseSubmenu()
+{
+	if (!panel.subOpen) return;
+	panel.subOpen = false;
+	panel.subParent = -1;
+	panel.subItems.clear();
+	panel.subHover = -1;
+	if (g.hwnd) InvalidateAll();
+}
+
+static void OpenSubmenu(int index)
+{
+	if (index < 0 || index >= (int)panel.items.size()) return;
+	if (!HasSubmenu(panel.items[index])) return;
+	RECT row = MenuRowRect(index);
+	int width = MenuItemsWidth(panel.items[index].children, S(58));
+	int height = MenuItemsHeight(panel.items[index].children);
+	RECT client = ClientRect();
+	// 贴父项右侧；右边放不下就翻到左边，和资源管理器一样。
+	int x = row.right - S(2);
+	if (x + width > client.right - S(6)) x = row.left - width + S(2);
+	if (x < S(6)) x = S(6);
+	int y = row.top - S(2);
+	if (y + height > client.bottom - S(6)) y = client.bottom - height - S(6);
+	if (y < S(6)) y = S(6);
+	panel.subOpen = true;
+	panel.subParent = index;
+	panel.subItems = panel.items[index].children;
+	panel.subHover = -1;
+	panel.subRect = RECT{ x, y, x + width, y + height };
+	if (g.hwnd) InvalidateAll();
+}
+
+static int SubmenuIndexAtY(int y)
+{
+	int top = panel.subRect.top + S(4);
+	for (int i = 0; i < (int)panel.subItems.size(); ++i)
+	{
+		const PanelItem& item = panel.subItems[i];
+		int height = item.separator ? S(9) : S(28);
+		if (y >= top && y < top + height) return item.separator ? -1 : i;
+		top += height;
+	}
+	return -1;
+}
+
+static bool InRectPt(const RECT& rc, POINT pt)
+{
+	return pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom;
+}
+
 // 菜单项执行；"打开方式"要在这里拦（需要这一行的位置）。
-static void RunPanelCommand(int command);
+static void RunPanelCommand(int command, int param = -1);
 static void ActivateMenuItem(int index)
 {
 	if (index < 0 || index >= (int)panel.items.size()) return;
 	const PanelItem& item = panel.items[index];
 	int command = item.command;
 	bool enabled = item.enabled;
-	RECT row = MenuRowRect(index);
-	int lead = g.lead;
 	ClosePanels();
+	// 菜单关掉之后光标归我们：把系统可能留下的"程序启动中"直接换回箭头。
+	SetCursor(LoadCursorW(nullptr, IDC_ARROW));
 	if (!enabled) return;
-	if (command == CmdOpenWith) OpenOpenWithPanel(row, lead);
-	else RunPanelCommand(command);
+	RunPanelCommand(command);
 }
 
-static void RunPanelCommand(int command)
+static void RunPanelCommand(int command, int param)
 {
 	if (panel.source == 3)
 	{
@@ -701,6 +536,25 @@ static void RunPanelCommand(int command)
 		g.listLayoutValid = false;
 		SaveConfig();
 		if (g.hwnd) InvalidateAll();
+		return;
+	}
+	// "打开方式 >"的两条：param 是 g.openWith 的下标，路径在开菜单时就存好了。
+	if (command == CmdOpenWithApp)
+	{
+		LaunchWithApp(param, panel.openWithPath);
+		return;
+	}
+	if (command == CmdOpenWithAdd)
+	{
+		AddOpenWithApp(panel.openWithExt, g.hwnd);
+		return;
+	}
+	if (command == CmdOpenKnownFolder)
+	{
+		// 走和"打开新标签"同一条路：新标签落在那个目录，当前标签不动。
+		const std::wstring path = KnownPlacePath(param);
+		// 备注就写子菜单名：标签显示成 "桌面 Desktop"（第 164 条）。
+		if (!path.empty()) OpenPathInNewTab(path, true, KnownPlaceLabel(param));
 		return;
 	}
 	if (command == CmdTabRemark)
@@ -738,31 +592,138 @@ static void RunPanelCommand(int command)
 
 void MenuMouseMove(POINT pt)
 {
-	bool inside = pt.x >= panel.rect.left && pt.x < panel.rect.right &&
-		pt.y >= panel.rect.top && pt.y < panel.rect.bottom;
+	bool inside = InRectPt(panel.rect, pt);
 	int hover = inside ? MenuIndexAtY(pt.y) : -1;
 	if (hover >= 0 && hover < (int)panel.items.size() && !panel.items[hover].enabled) hover = -1;
 	panel.hover = hover;
+
+	const bool inSub = panel.subOpen && InRectPt(panel.subRect, pt);
+	if (inSub)
+	{
+		panel.subHover = SubmenuIndexAtY(pt.y);
+		if (panel.subHover >= 0 && panel.subHover < (int)panel.subItems.size() &&
+			!panel.subItems[panel.subHover].enabled)
+			panel.subHover = -1;
+	}
+	else
+	{
+		panel.subHover = -1;
+		// 压在带子项的那一项上就展开（同一项不重开，免得一路重排重画）。
+		if (hover >= 0 && HasSubmenu(panel.items[hover]))
+		{
+			if (!panel.subOpen || panel.subParent != hover) OpenSubmenu(hover);
+		}
+		else if (panel.subOpen)
+		{
+			CloseSubmenu();
+		}
+	}
 	if (g.hwnd) InvalidateAll();
 }
 
+// 按下：只记"按在哪一行"，不执行任何命令。
+// 系统的菜单就是这样：按下只是选中，抬手才算选中完成（about-menus.md 的 ENTER 说明）；
+// 我们以前在按下时直接起进程，鼠标还按着就把焦点交给了 7zFM，
+// 系统那一下的"程序启动中"光标（箭头+小沙漏）就挂在我们窗口上没处收（第 160 条）。
 bool MenuClickInside(POINT pt)
 {
-	int index = MenuIndexAtY(pt.y);
-	if (index >= 0 && index < (int)panel.items.size())
+	panel.pressLevel = 0;
+	panel.pressIndex = -1;
+	if (panel.subOpen && InRectPt(panel.subRect, pt))
 	{
-		if (!panel.items[index].enabled)
-		{
-			ClosePanels();
-			return true;
-		}
-		ActivateMenuItem(index);
+		int index = SubmenuIndexAtY(pt.y);
+		if (index < 0 || index >= (int)panel.subItems.size() || !panel.subItems[index].enabled) return true;
+		panel.pressLevel = 2;
+		panel.pressIndex = index;
+		// 菜单自己抓鼠标：这样在菜单上按下、拖到窗口外面松手也能收到 WM_LBUTTONUP，
+		// 不会留下"按着不放"的悬空状态（系统菜单同样是捕获鼠标的）。
+		if (g.hwnd) SetCapture(g.hwnd);
+		return true;
 	}
+	int index = MenuIndexAtY(pt.y);
+	if (index < 0 || index >= (int)panel.items.size()) return true;
+	if (!panel.items[index].enabled) return true;
+	panel.pressLevel = 1;
+	panel.pressIndex = index;
+	if (g.hwnd) SetCapture(g.hwnd);
+	return true;
+}
+
+bool MenuReleaseInside(POINT pt)
+{
+	int level = panel.pressLevel;
+	int pressed = panel.pressIndex;
+	panel.pressLevel = 0;
+	panel.pressIndex = -1;
+	if (GetCapture() == g.hwnd) ReleaseCapture();
+	if (pressed < 0 || level == 0) return true;
+
+	if (level == 2)
+	{
+		// 抬手必须还压在按下的那一行上，拖出去＝取消。
+		if (!panel.subOpen || !InRectPt(panel.subRect, pt)) return true;
+		int index = SubmenuIndexAtY(pt.y);
+		if (index != pressed || index < 0 || index >= (int)panel.subItems.size()) return true;
+		if (!panel.subItems[index].enabled) return true;
+		int command = panel.subItems[index].command;
+		int param = panel.subItems[index].param;
+		ClosePanels();
+		SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+		RunPanelCommand(command, param);
+		return true;
+	}
+
+	int index = MenuIndexAtY(pt.y);
+	if (index != pressed || index < 0 || index >= (int)panel.items.size()) return true;
+	// 带子项的那一项：抬手只是把子菜单展开，不执行、也不关菜单。
+	if (HasSubmenu(panel.items[index]))
+	{
+		OpenSubmenu(index);
+		return true;
+	}
+	ActivateMenuItem(index);
 	return true;
 }
 
 bool MenuKey(WPARAM vk)
 {
+	if (panel.subOpen)
+	{
+		int subCount = (int)panel.subItems.size();
+		if (vk == VK_DOWN || vk == VK_UP)
+		{
+			int start = panel.subHover;
+			for (int step = 0; step < subCount; ++step)
+			{
+				start += (vk == VK_DOWN) ? 1 : -1;
+				if (start < 0) start = subCount - 1;
+				if (start >= subCount) start = 0;
+				if (!panel.subItems[start].separator && panel.subItems[start].enabled) { panel.subHover = start; break; }
+			}
+			if (g.hwnd) InvalidateAll();
+			return true;
+		}
+		if (vk == VK_LEFT)
+		{
+			CloseSubmenu();
+			return true;
+		}
+		if (vk == VK_RETURN && panel.subHover >= 0 && panel.subHover < subCount &&
+			panel.subItems[panel.subHover].enabled)
+		{
+			int command = panel.subItems[panel.subHover].command;
+			int param = panel.subItems[panel.subHover].param;
+			ClosePanels();
+			RunPanelCommand(command, param);
+			return true;
+		}
+	}
+	if ((vk == VK_RIGHT || vk == VK_RETURN) && panel.hover >= 0 &&
+		panel.hover < (int)panel.items.size() && HasSubmenu(panel.items[panel.hover]))
+	{
+		OpenSubmenu(panel.hover);
+		return true;
+	}
 	int count = (int)panel.items.size();
 	if (vk == VK_DOWN || vk == VK_UP)
 	{

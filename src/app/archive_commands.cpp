@@ -151,6 +151,16 @@ void RunZipGui(const std::wstring& exe, const std::wstring& args, const std::wst
 	}
 
 	STARTUPINFOW startup{ sizeof(startup) };
+	// 起一个 GUI 子进程时，只要 STARTUPINFO 里既没有 STARTF_FORCEONFEEDBACK
+	// 也没有 STARTF_FORCEOFFFEEDBACK，系统就会按"进程启动反馈"给我们显示
+	// 箭头 + 小沙漏（IDC_APPSTARTING）。原文（sdk-api
+	// processthreadsapi/ns-processthreadsapi-startupinfow.md:394）：
+	//   "If a GUI process is being started and neither STARTF_FORCEONFEEDBACK or
+	//    STARTF_FORCEOFFFEEDBACK is specified, the process feedback cursor is used."
+	// 这个光标归系统管，SetCursor / WM_SETCURSOR 都收不掉它，只能从启动标志上关；
+	// 0x00000080 的说明是 "the feedback cursor is forced off ... The Normal Select
+	// cursor is displayed."（同文件 168-174 行）。第 161 条。
+	startup.dwFlags = STARTF_FORCEOFFFEEDBACK;
 	PROCESS_INFORMATION info{};
 	if (!CreateProcessW(nullptr, buffer.data(), nullptr, nullptr, FALSE, 0, nullptr,
 		cwd.empty() ? nullptr : cwd.data(), &startup, &info))

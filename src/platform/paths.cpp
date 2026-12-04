@@ -1,6 +1,8 @@
 #include "platform/platform.h"
 #include "core/model.h"
 
+#include <shlobj.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -18,6 +20,55 @@ std::wstring ExeDirectory()
 	std::wstring full(buffer, length);
 	size_t slash = full.find_last_of(L'\\');
 	return slash == std::wstring::npos ? full : full.substr(0, slash);
+}
+
+// 六个常用位置：id 是菜单里传下来的 param，顺序一旦发布就别改（改了历史菜单/撤错位）。
+// 出处（本地克隆）：E:\source\github.com\MicrosoftDocs\sdk-api\sdk-api-src\content\shlobj_core\
+//   nf-shlobj_core-shgetknownfolderpath.md —— 用 FOLDERID_* 而不是拼 %USERPROFILE% 子目录，
+//   桌面/文档/下载都可能被用户重定向到别的盘。flags 传 0：文件夹不存在就返回失败，
+//   由调用方把这一项从菜单里去掉，不给一条点了没反应的项。
+namespace
+{
+const KNOWNFOLDERID* KnownPlaceId(int id)
+{
+	switch (id)
+	{
+	case 0: return &FOLDERID_Desktop;
+	case 1: return &FOLDERID_Documents;
+	case 2: return &FOLDERID_Downloads;
+	case 3: return &FOLDERID_Pictures;
+	case 4: return &FOLDERID_Music;
+	case 5: return &FOLDERID_Videos;
+	default: return nullptr;
+	}
+}
+}
+
+int KnownPlaceCount() { return 6; }
+
+std::wstring KnownPlaceLabel(int id)
+{
+	switch (id)
+	{
+	case 0: return L"桌面";
+	case 1: return L"文档";
+	case 2: return L"下载";
+	case 3: return L"图片";
+	case 4: return L"音乐";
+	case 5: return L"视频";
+	default: return std::wstring();
+	}
+}
+
+std::wstring KnownPlacePath(int id)
+{
+	const KNOWNFOLDERID* folder = KnownPlaceId(id);
+	if (!folder) return std::wstring();
+	PWSTR raw = nullptr;
+	if (FAILED(SHGetKnownFolderPath(*folder, 0, nullptr, &raw)) || !raw) return std::wstring();
+	std::wstring path(raw);
+	CoTaskMemFree(raw);
+	return path;
 }
 
 std::wstring DataDirectory() { return ExeDirectory() + L"\\" + kAppDataDir; }

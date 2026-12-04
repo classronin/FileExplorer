@@ -23,7 +23,9 @@ void Refresh(bool fromNavigation = false, bool preserveScroll = false, bool keep
 	const DirIdentity* identity = nullptr);
 void RefreshIcons();
 
-void AddTab(const std::wstring& path, bool select);
+// remark 非空时给新标签写上备注（画在标签名前面）："打开常用位置"就是这样，
+// 标签显示成 "<备注> <文件夹名>"（如 "桌面 Desktop"），第 164 条。
+void AddTab(const std::wstring& path, bool select, const std::wstring& remark = std::wstring());
 void CloseTab(int index);
 void SwitchTab(int index);
 void SeedTabs();

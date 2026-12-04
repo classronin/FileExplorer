@@ -467,6 +467,14 @@ void HandleLeftDown(HWND hwnd, POINT pt)
 
 void HandleLeftUp(HWND hwnd, POINT pt)
 {
+	// 弹层优先：菜单的命令在抬手时才执行（菜单可能在这一下里自己关掉）。
+	if (PanelOpen())
+	{
+		PanelLeftUp(pt);
+		UpdateHover(pt);
+		InvalidateAll();
+		return;
+	}
 	if (g.pressToolbar >= 0)
 	{
 		// 抬手时指针还在同一个按钮上才算点击（按在按钮上拖出去松手＝取消）。

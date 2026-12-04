@@ -301,18 +301,18 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
 			GetCursorPos(&pt);
 			ScreenToClient(hwnd, &pt);
 			int edge = FrameEdgeAt(hwnd, pt);
-			LPCWSTR cursor = nullptr;
+			// 默认就是箭头：客户区里我们自己回答，绝不再交给 DefWindowProc。
+			// 交回去只会把"类光标"重设一遍，系统先前压上的
+			// "程序启动中"（IDC_APPSTARTING：箭头 + 小沙漏）就没人收（第 160 条）。
+			LPCWSTR cursor = IDC_ARROW;
 			if (!PanelOpen() && InRect(SidebarSplitterRect(), pt)) cursor = IDC_SIZEWE;
 			else if (!PanelOpen() && g.view == ViewDetails && DetailsDividerAt(pt) >= 0) cursor = IDC_SIZEWE;
 			else if (edge == (1 | 4) || edge == (2 | 8)) cursor = IDC_SIZENWSE;
 			else if (edge == (2 | 4) || edge == (1 | 8)) cursor = IDC_SIZENESW;
 			else if (edge == 1 || edge == 2) cursor = IDC_SIZEWE;
 			else if (edge == 4 || edge == 8) cursor = IDC_SIZENS;
-			if (cursor)
-			{
-				SetCursor(LoadCursorW(nullptr, cursor));
-				return TRUE;
-			}
+			SetCursor(LoadCursorW(nullptr, cursor));
+			return TRUE;
 		}
 		break;
 	}
@@ -753,7 +753,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
 			TickMarquee(hwnd);
 			return 0;
 		}
-		if (wParam == kTimerTip)
+	if (wParam == kTimerTip)
 		{
 			HoverTipTick();
 			return 0;

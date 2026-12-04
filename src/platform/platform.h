@@ -1,6 +1,12 @@
 #pragma once
 #include "core/model.h"
 
+// 标签右键"打开常用位置 >"的六项（第 163 条）：0 桌面 / 1 文档 / 2 下载 / 3 图片 / 4 音乐 / 5 视频。
+// 路径走 SHGetKnownFolderPath（不写死 %USERPROFILE%\Desktop：桌面/文档可能被重定向到别处）。
+int KnownPlaceCount();
+std::wstring KnownPlaceLabel(int id);
+std::wstring KnownPlacePath(int id);
+
 int S(int value);
 int TitleH();
 int MenuH();

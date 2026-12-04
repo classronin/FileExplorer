@@ -17,6 +17,24 @@
 
 namespace
 {
+// 新建出来的文件/快捷方式：选中它并直接进内联重命名，跟"新建文件夹"的手感一致。
+void StartRenameForCreated(const std::wstring& path)
+{
+	if (path.empty()) return;
+	for (int i = 0; i < (int)g.entries.size(); ++i)
+	{
+		if (_wcsicmp(g.entries[i].path.c_str(), path.c_str()) != 0) continue;
+		SelectSingle(i);
+		g.lead = i;
+		g.anchor = i;
+		BeginRename(i);
+		int visibleIndex = VisibleAt(i);
+		if (visibleIndex >= 0) EnsureVisible(visibleIndex);
+		if (g.hwnd) InvalidateAll();
+		return;
+	}
+}
+
 const wchar_t* kFaces[] = { L"微软雅黑", L"等线", L"宋体", L"Consolas", L"Segoe UI" };
 constexpr int kFaceCount = (int)(sizeof(kFaces) / sizeof(kFaces[0]));
 }
@@ -177,6 +195,47 @@ void RunCommand(int command)
 	case CmdNewFolder:
 		if (!DrivesView()) BeginNewFolder();
 		break;
+	case CmdNewMarkdown:
+	{
+		if (DrivesView()) break;
+		std::wstring created;
+		if (DoNewMarkdown(created)) StartRenameForCreated(created);
+		break;
+	}
+	case CmdSetWallpaper:
+	{
+		if (DrivesView()) break;
+		int index = g.lead;
+		if (index < 0 || index >= (int)g.entries.size() || !IsSelected(index))
+		{
+			index = -1;
+			for (size_t i = 0; i < g.sel.size(); ++i)
+			{
+				if (g.sel[i]) { index = (int)i; break; }
+			}
+		}
+		if (index < 0) break;
+		const std::wstring path = g.entries[index].path;
+		if (SetDesktopWallpaperFromFile(path)) SetStatus(L"已设置为桌面背景");
+		else SetStatus(L"设置桌面背景失败", true);
+		break;
+	}
+	case CmdCreateShortcut:
+	{
+		// 只对"单选"有意义：菜单里多选时这一项是灰的，这里再兜一次底。
+		if (DrivesView()) break;
+		int index = g.lead;
+		if (index < 0 || index >= (int)g.entries.size() || !IsSelected(index))
+		{
+			index = -1;
+			for (size_t i = 0; i < g.sel.size(); ++i)
+			{
+				if (g.sel[i]) { index = (int)i; break; }
+			}
+		}
+		if (index >= 0) DoCreateShortcut(index);
+		break;
+	}
 	case CmdProperties:
 		ShowProperties();
 		break;

@@ -4,7 +4,7 @@
 
 #include <vector>
 
-enum PanelType { PNone, PMenu, PSettings, PAuthor, PAddress, POpenWith };
+enum PanelType { PNone, PMenu, PSettings, PAuthor, PAddress };
 enum EntityPanelKind { EntityNone, EntitySettings, EntityAuthor };
 
 struct PanelItem
@@ -15,15 +15,11 @@ struct PanelItem
 	bool separator = false;
 	// 灰色不可点：真实菜单里"这条现在用不了"就是这个样子，别让人点了没反应。
 	bool enabled = true;
-};
-
-// "打开方式"面板的一行：应用 / 添加 / 分隔线。
-struct OpenWithRow
-{
-	std::wstring label;
-	int app = -1;        // >= 0：g.openWith 的下标
-	int action = 0;      // 1 = 添加应用…
-	bool separator = false;
+	// 子菜单项的载荷：目前只有"打开方式 >"用它带 g.openWith 的下标（第 159 条）。
+	int param = -1;
+	// 有子项就是这个项的二级菜单（第 157 条）：光标压上去向右展开，
+	// 点它本身不执行命令——和资源管理器里 "7-Zip >" 一样。
+	std::vector<PanelItem> children;
 };
 
 struct PanelState
@@ -38,16 +34,21 @@ struct PanelState
 	int hoverControl = 0;
 	std::vector<Entry> addressEntries;
 	int addressScroll = 0;
-	// "打开方式"（POpenWith）：贴着右键菜单项右侧展开的一列，带滚动。
-	RECT openWithRect{};
-	std::vector<OpenWithRow> openWithRows;
-	int openWithHover = -1;
-	int openWithScroll = 0;
+	// "打开方式 >"子菜单执行时要知道打哪个文件、哪个扩展名：
+	// 开菜单时存一份，命令跑起来时菜单已经关了也不影响（第 159 条）。
 	std::wstring openWithPath;
 	std::wstring openWithExt;
-	int openWithHotClose = -1;   // 悬停在"删除 ×"上的行
-	RECT openWithAnchor{};       // 展开它的那个菜单项，重新排版时用
-	int openWithEntry = -1;      // 目标条目（添加应用后要按它重建列表）
+	// 菜单的"按下—抬起"状态：系统菜单是按下只记位置、抬手才算选中
+	// （about-menus.md：ENTER "chooses the item as if the user released the mouse button"）。
+	// 0 = 没按，1 = 按在一级项，2 = 按在子菜单项（第 160 条）。
+	int pressLevel = 0;
+	int pressIndex = -1;
+	// 二级菜单（菜单 → 子菜单，只做一层）：贴着父项右侧展开。
+	bool subOpen = false;
+	int subParent = -1;
+	std::vector<PanelItem> subItems;
+	RECT subRect{};
+	int subHover = -1;
 };
 
 extern PanelState panel;
@@ -75,17 +76,15 @@ void DrawAddressPopup(HDC dc);
 void DrawSettings(HDC dc);
 void DrawAuthor(HDC dc);
 void DrawInline(HDC dc);
-void DrawOpenWith(HDC dc);
 
-// "打开方式"列表：贴着某个菜单项右侧展开。
-void OpenOpenWithPanel(const RECT& anchor, int entryIndex);
-void OpenWithMouseMove(POINT pt);
-bool OpenWithClick(POINT pt);
-bool OpenWithKey(WPARAM vk);
-void OpenWithWheel(int delta);
+
+// 二级菜单：展开/收起（Esc、点别处、切一级菜单时都要收它）。
+void CloseSubmenu();
 
 void MenuMouseMove(POINT pt);
 bool MenuClickInside(POINT pt);
+// 抬手：按下与抬起落在同一项才算选中，拖出去松手＝取消（和系统菜单一致）。
+bool MenuReleaseInside(POINT pt);
 bool MenuKey(WPARAM vk);
 
 void AddressMouseMove(POINT pt);

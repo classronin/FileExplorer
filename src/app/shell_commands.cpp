@@ -35,7 +35,40 @@ bool NewTabTargetDir(const std::wstring& path, bool isDir, std::wstring& dir)
 // 右键第一个动作：在当前窗口开一个新标签，不离开现在这个标签的内容。
 // 目录 = 直接开它；文件 = 开它所在目录，并在新标签里选中它。
 // 目标由调用方给定：菜单打开时就算好，点击时不再读选中状态。
-void OpenPathInNewTab(const std::wstring& path, bool isDir)
+// 壁纸：哪些扩展名交给系统壁纸管线。只放 bmp/jpg/jpeg/jfif/png/gif——
+// 这几个是 Windows 10 壁纸能吃下的；webp/heic/avif/tif/ico 不在列表里，
+// 右键就不给这一条，免得点了静默失败（第 165 条，边界见文档 165.3）。
+bool CanSetAsWallpaper(const std::wstring& name)
+{
+	static const wchar_t* kExtensions[] = { L".bmp", L".jpg", L".jpeg", L".jfif", L".png", L".gif" };
+	const std::wstring extension = ExtensionOf(name);
+	for (const wchar_t* candidate : kExtensions)
+	{
+		if (extension == candidate) return true;
+	}
+	return false;
+}
+
+// 出处（本地克隆）：
+//   E:\source\github.com\MicrosoftDocs\sdk-api\sdk-api-src\content\winuser\nf-winuser-systemparametersinfow.md
+//     SPI_SETDESKWALLPAPER = 0x0014；并写明 "SystemParametersInfo returns TRUE unless there is an error
+//     (like when the specified file doesn't exist)"——所以只看返回值，别自己去猜文件能不能用。
+//   E:\source\github.com\sylikc\jpegview\src\JPEGView\DesktopWallpaper.cpp:18-30
+//     同一个调用：SystemParametersInfo(SPI_SETDESKWALLPAPER, 0, fileName,
+//     SPIF_UPDATEINIFILE | SPIF_SENDWININICHANGE)。
+// 注意这里**不写** HKCU\Control Panel\Desktop 的 WallpaperStyle/TileWallpaper：
+// JPEGView 里出现的 6 / 22 只有它自己的注释作依据，reactos mspaint 那边只有 0 / 2，
+// 微软文档里根本没有这串数——写错了就是把用户的"选择契合度"改坏，宁可不碰。
+bool SetDesktopWallpaperFromFile(const std::wstring& path)
+{
+	if (path.empty() || !PathExists(path)) return false;
+	if (!SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, (void*)path.c_str(),
+		SPIF_UPDATEINIFILE | SPIF_SENDCHANGE))
+		return false;
+	return true;
+}
+
+void OpenPathInNewTab(const std::wstring& path, bool isDir, const std::wstring& remark)
 {
 	std::wstring dir;
 	if (!NewTabTargetDir(path, isDir, dir)) return;
@@ -47,7 +80,7 @@ void OpenPathInNewTab(const std::wstring& path, bool isDir)
 		if (pos != std::wstring::npos) selectName = path.substr(pos + 1);
 	}
 
-	AddTab(dir, true);
+	AddTab(dir, true, remark);
 	// AddTab 里的 NavigateTo 会清掉待选中项，所以新标签切过去之后再补上。
 	if (!selectName.empty() && _wcsicmp(g.path.c_str(), dir.c_str()) == 0)
 		g.selectAfterScan = selectName;
@@ -183,6 +216,9 @@ void LaunchWithApp(int appIndex, const std::wstring& path)
 	if (!args.empty()) command += L" " + args;
 
 	STARTUPINFOW startup{ sizeof(startup) };
+	// 同 RunZipGui：GUI 子进程不给这两个标志之一时，系统会显示"启动反馈"光标
+	// （箭头 + 小沙漏）。这里是用户自己挑的外部程序，一样关掉（第 161 条）。
+	startup.dwFlags = STARTF_FORCEOFFFEEDBACK;
 	PROCESS_INFORMATION info{};
 	if (CreateProcessW(nullptr, &command[0], nullptr, nullptr, FALSE, 0, nullptr,
 		workDir.empty() ? nullptr : workDir.c_str(), &startup, &info))
@@ -220,11 +256,19 @@ bool AddOpenWithApp(const std::wstring& ext, HWND owner)
 	if (dot != std::wstring::npos) name.resize(dot);
 	if (name.empty()) name = exe;
 
-	for (const OpenWithApp& existing : g.openWith)
+	// 再选一次同一个 exe = 从这张表里移除（老的独立面板有个删除 ×，
+	// 面板删掉以后用这条保住那个能力，第 159 条）。
+	for (int i = 0; i < (int)g.openWith.size(); ++i)
 	{
+		const OpenWithApp& existing = g.openWith[i];
 		if (_wcsicmp(existing.ext.c_str(), ext.c_str()) == 0 &&
 			_wcsicmp(existing.exe.c_str(), exe.c_str()) == 0)
-			return false;   // 同一个应用不重复加
+		{
+			std::wstring removedName = existing.name;
+			RemoveOpenWithApp(i);
+			SetStatus(L"已移除打开方式：" + removedName);
+			return true;
+		}
 	}
 
 	OpenWithApp app;
@@ -234,6 +278,7 @@ bool AddOpenWithApp(const std::wstring& ext, HWND owner)
 	app.args = L"%1";
 	g.openWith.push_back(app);
 	SaveConfig();
+	SetStatus(L"已添加打开方式：" + name);
 	return true;
 }
 

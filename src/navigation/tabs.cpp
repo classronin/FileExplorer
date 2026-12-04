@@ -116,7 +116,7 @@ void SwitchTab(int index)
 	ActivateTab(index);
 }
 
-void AddTab(const std::wstring& path, bool select)
+void AddTab(const std::wstring& path, bool select, const std::wstring& remark)
 {
 	std::wstring full = NormalizeDir(path);
 	if (full.empty())
@@ -132,6 +132,13 @@ void AddTab(const std::wstring& path, bool select)
 	if (select || g.tab < 0)
 	{
 		SwitchTab((int)g.tabs.size() - 1);
+	}
+	// 备注在新标签切过去之后再落：SwitchTab 里的 NavigateTo 会按"换目录备注不跟着走"的规矩
+	// 清掉标签备注，先写等于白写（第 164 条）。
+	if (!remark.empty())
+	{
+		Tab& added = g.tabs.back();
+		if (_wcsicmp(g.path.c_str(), added.path.c_str()) == 0) added.remark = remark;
 	}
 	SaveSession();
 	if (g.hwnd) InvalidateAll();

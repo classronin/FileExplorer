@@ -121,6 +121,8 @@ void ClosePanels();
 void DrawPanels(HDC dc);
 bool PanelMouseMove(POINT pt);
 bool PanelLeftClick(POINT pt);
+// 弹层里的抬手：菜单靠它才执行命令（按下只记位置）。
+bool PanelLeftUp(POINT pt);
 bool PanelRightClick(POINT pt);
 bool PanelKeyDown(WPARAM vk);
 bool PanelWheel(int delta);

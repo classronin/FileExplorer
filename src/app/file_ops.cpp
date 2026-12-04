@@ -913,30 +913,13 @@ bool DoRename(int entryIndex, const std::wstring& newName)
 	return true;
 }
 
-bool DoNewFolder(const std::wstring& name)
+// 新建出来的东西怎么"进列表"：目录、空文件、快捷方式走同一套收尾。
+static void AdoptNewEntry(const std::wstring& target, bool isDir)
 {
-	if (HasInvalidNameChar(name))
-	{
-		SetStatus(L"名称无效", true);
-		return false;
-	}
-	std::wstring target = JoinPath(g.path, name);
-	if (PathExists(target))
-	{
-		SetStatus(L"同名项目已存在", true);
-		return false;
-	}
-	if (!CreateDirectoryW(ApiPath(target).c_str(), nullptr))
-	{
-		SetStatus(L"新建目录失败", true);
-		return false;
-	}
-	RecordUndo(2, target, std::wstring());
-
 	Entry entry;
 	entry.name = LeafLabel(target);
 	entry.path = target;
-	entry.isDir = true;
+	entry.isDir = isDir;
 	std::vector<Entry> resolved{ entry };
 	ResolveEntryIcons(resolved);
 	entry = resolved[0];
@@ -957,7 +940,134 @@ bool DoNewFolder(const std::wstring& name)
 	g.sel.assign(g.entries.size(), 0);
 	DirCacheStore(g.path, g.directoryEntries);
 	RebuildVisible();
+}
+
+// 目录里没被占用的名字：base / base-1 / base-2 …（扩展名在外面拼，比较时按完整名字）。
+static std::wstring UniqueChildBase(const std::wstring& base, const std::wstring& ext)
+{
+	auto taken = [&ext](const std::wstring& stem)
+	{
+		return PathExists(JoinPath(g.path, stem + ext));
+	};
+	if (!taken(base)) return base;
+	for (int index = 1; index < 100000; ++index)
+	{
+		std::wstring candidate = base + L"-" + std::to_wstring(index);
+		if (!taken(candidate)) return candidate;
+	}
+	return base;
+}
+
+static bool CreateEmptyFileAt(const std::wstring& path)
+{
+	HANDLE file = CreateFileW(ApiPath(path).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+		FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file == INVALID_HANDLE_VALUE) return false;
+	CloseHandle(file);
+	return true;
+}
+
+// 落一个 .lnk：IShellLinkW 描述目标 + IPersistFile::Save 写盘。
+// 出处（本地克隆）：E:\source\github.com\MicrosoftDocs\sdk-api\sdk-api-src\content\shobjidl_core\
+//   nn-shobjidl_core-ishelllinkw.md（SetPath / SetWorkingDirectory 的用途）、
+//   nn-shobjidl_core-ipersistfile.md（Save 才是真正写文件的那一步）。
+// 注意：壳的链接对象不认 \\?\ 前缀，目标与落地路径都先剥掉（长路径的 .lnk 这里不保证）。
+// 这个函数会被 UI 线程和撤销线程同时用到，两边都是 STA（见 StartUndoJob 的 CoInitializeEx）。
+static bool CreateShortcutFile(const std::wstring& lnkPath, const std::wstring& target)
+{
+	if (lnkPath.empty() || target.empty()) return false;
+	if (PathExists(lnkPath)) return false;   // 重做时已经有同名 .lnk：别覆盖用户的东西
+	IShellLinkW* link = nullptr;
+	HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+		IID_PPV_ARGS(&link));
+	if (FAILED(hr) || !link) return false;
+
+	bool ok = false;
+	const std::wstring plainTarget = StripApiPrefix(target);
+	link->SetPath(plainTarget.c_str());
+	std::wstring workDir = IsDirectory(target) ? target : ParentOf(target);
+	if (!workDir.empty()) link->SetWorkingDirectory(StripApiPrefix(workDir).c_str());
+	IPersistFile* file = nullptr;
+	if (SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&file))) && file)
+	{
+		ok = SUCCEEDED(file->Save(StripApiPrefix(lnkPath).c_str(), TRUE));
+		file->Release();
+	}
+	link->Release();
+	return ok && PathExists(lnkPath);
+}
+
+// 快捷方式的基础名：资源管理器对文件是 "<去扩展名的名字> - 快捷方式"，对目录是 "<目录名> - 快捷方式"。
+static std::wstring ShortcutBaseName(const std::wstring& name, bool isDir)
+{
+	if (isDir) return name;
+	const std::wstring ext = ExtensionOf(name);
+	if (ext.empty() || ext.size() >= name.size()) return name;
+	return name.substr(0, name.size() - ext.size());
+}
+
+bool DoNewFolder(const std::wstring& name)
+{
+	if (HasInvalidNameChar(name))
+	{
+		SetStatus(L"名称无效", true);
+		return false;
+	}
+	std::wstring target = JoinPath(g.path, name);
+	if (PathExists(target))
+	{
+		SetStatus(L"同名项目已存在", true);
+		return false;
+	}
+	if (!CreateDirectoryW(ApiPath(target).c_str(), nullptr))
+	{
+		SetStatus(L"新建目录失败", true);
+		return false;
+	}
+	RecordUndo(2, target, std::wstring());
+	AdoptNewEntry(target, true);
 	SetStatus(L"已新建目录");
+	return true;
+}
+
+bool DoNewMarkdown(std::wstring& createdPath)
+{
+	if (g.path.empty()) return false;
+	std::wstring stem = UniqueChildBase(L"新建 Markdown 文档", L".md");
+	std::wstring target = JoinPath(g.path, stem + L".md");
+	if (!CreateEmptyFileAt(target))
+	{
+		SetStatus(L"新建文件失败", true);
+		return false;
+	}
+	// kind 7：撤销 = 删掉这个文件，重做 = 再建一个同名空文件（内容本来就是空的）。
+	RecordUndo(7, target, std::wstring());
+	AdoptNewEntry(target, false);
+	createdPath = target;
+	SetStatus(L"已新建 Markdown 文档");
+	return true;
+}
+
+
+bool DoCreateShortcut(int entryIndex)
+{
+	if (entryIndex < 0 || entryIndex >= (int)g.entries.size()) return false;
+	// 拷一份：后面 AdoptNewEntry 会重建列表，引用会失效。
+	const std::wstring target = g.entries[entryIndex].path;
+	const bool isDir = g.entries[entryIndex].isDir;
+	if (g.path.empty() || target.empty()) return false;
+	std::wstring base = ShortcutBaseName(LeafLabel(target), isDir) + L" - 快捷方式";
+	base = UniqueChildBase(base, L".lnk");
+	const std::wstring lnk = JoinPath(g.path, base + L".lnk");
+	if (!CreateShortcutFile(lnk, target))
+	{
+		SetStatus(L"创建快捷方式失败", true);
+		return false;
+	}
+	// kind 8：a = 落地的 .lnk，b = 它指向的目标。撤销删 .lnk，重做按 b 重建。
+	RecordUndo(8, lnk, target);
+	AdoptNewEntry(lnk, false);
+	SetStatus(L"已创建快捷方式");
 	return true;
 }
 
@@ -1014,6 +1124,18 @@ static void RunUndoJob(UndoJob* job)
 	{
 		ok = undo ? RemoveDirectoryW(ApiPath(op.a).c_str()) != FALSE
 		          : CreateDirectoryW(ApiPath(op.a).c_str(), nullptr) != FALSE;
+		job->touched = ok;
+	}
+	else if (op.kind == 7)
+	{
+		// 新建普通文件：撤销 = 删掉，重做 = 再建一个空文件。
+		ok = undo ? DeleteFileW(ApiPath(op.a).c_str()) != FALSE : CreateEmptyFileAt(op.a);
+		job->touched = ok;
+	}
+	else if (op.kind == 8)
+	{
+		// 新建快捷方式：撤销 = 删掉 .lnk，重做 = 按记下的目标重建（不是造空文件，见第 162 条）。
+		ok = undo ? DeleteFileW(ApiPath(op.a).c_str()) != FALSE : CreateShortcutFile(op.a, op.b);
 		job->touched = ok;
 	}
 	else if (op.kind == 4)

@@ -42,8 +42,10 @@ void DrawStatus(HDC dc)
 		if (g.scanning) left = L"正在读取…  |  " + left;
 	}
 
+	// 左对齐（第 165 条，用户要求）：和资源管理器一致，从左边起排，
+	// 眼睛不用每换一次目录就重新找一个居中的位置。
 	RECT textRect{ rc.left + S(12), rc.top, rc.right - S(12), rc.bottom };
 	Text(dc, left, textRect, error ? g.cDanger : g.cText, g.fontUi,
-		DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS);
+		DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
 }
 

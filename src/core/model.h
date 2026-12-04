@@ -119,6 +119,15 @@ enum Command
 	CmdDelete,
 	CmdRename,
 	CmdNewFolder,
+	// "新建 >" 里的 Markdown 文档（第 158 条）。快捷方式已按用户要求从"新建"里移除（第 159 条），
+	// 第 162 条又以"选中项 -> 创建快捷方式"这个独立项回到一级菜单。
+	CmdNewMarkdown,
+	// 一级菜单"创建快捷方式"：给选中的那一项在当前目录建 .lnk（第 162 条）。
+	CmdCreateShortcut,
+	// 标签右键"打开常用位置 >"的六项，param = 0..5（桌面/文档/下载/图片/音乐/视频，第 163 条）。
+	CmdOpenKnownFolder,
+	// 图片右键"设置为桌面背景"（第 165 条）。
+	CmdSetWallpaper,
 	CmdProperties,
 	CmdFolderProps,
 	CmdSelectAll,
@@ -139,8 +148,9 @@ enum Command
 	CmdOpenNewTab,
 	// 右键"在资源管理器中打开"：交给系统 explorer.exe，冷门/第三方动作在那里做。
 	CmdOpenInExplorer,
-	// 右键"打开方式"：展开自建的按扩展名关联列表。
-	CmdOpenWith,
+	// 右键"打开方式 >"子菜单里的两条（第 159 条）。
+	CmdOpenWithApp,
+	CmdOpenWithAdd,
 	// 右键 7-Zip 三条：打开压缩包 / 解压到 "xxx\" / 添加到压缩包…
 	CmdArchiveOpen,
 	CmdArchiveExtract,
