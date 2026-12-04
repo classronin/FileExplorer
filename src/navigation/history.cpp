@@ -54,6 +54,8 @@ static HistoryEntry CurrentState()
 	state.filter = g.filter;
 	// 记下列表里的"当前项"，回来时重新选上（资源管理器后退也是这样）。
 	if (g.lead >= 0 && g.lead < (int)g.entries.size()) state.select = g.entries[g.lead].path;
+	state.scrollY = g.scrollY;
+	state.scrollX = g.scrollX;
 	return state;
 }
 
@@ -259,6 +261,12 @@ bool NavigateTo(const std::wstring& path, bool record, bool force)
 		tab->view = g.view;
 		// 进了新目录，这个标签的搜索就作废了；不清的话切走再切回来会把旧词套到新目录上。
 		tab->filter.clear();
+		// 现场同理：旧目录的选中项/滚动位置套到新目录上只会乱选（第 149 条）。
+		tab->selectedPaths.clear();
+		tab->leadPath.clear();
+		tab->anchorPath.clear();
+		tab->scrollY = 0;
+		tab->scrollX = 0;
 	}
 	g.filter.clear();
 	g.filterCaret = 0;
@@ -270,6 +278,12 @@ bool NavigateTo(const std::wstring& path, bool record, bool force)
 	g.addressCaret = (int)g.address.size();
 	g.scrollY = 0;
 	g.scrollX = 0;
+	// 上一次导航留下的"待还原现场"只对那一次有效，别串到这一次来（第 150 条）。
+	g.restoreSel.clear();
+	g.restoreLead.clear();
+	g.restoreAnchor.clear();
+	g.restoreScrollY = -1;
+	g.restoreScrollX = 0;
 	g.status.clear();
 	// 窗口标题固定（kAppTitle），导航时不再 SetWindowText：那一下会让系统重画
 	// 标题栏和任务栏按钮文字，纯属白费 CPU；路径由地址栏负责显示。
@@ -310,6 +324,12 @@ static bool ApplyHistoryState(const HistoryEntry& entry)
 	// 选址要等结果回来才找得到，交给扫描完成那一轮（NavigateTo 刚清过它，
 	// 这里补上；搜索恢复的情况下同样有效）。
 	if (!entry.select.empty()) g.selectAfterScan = entry.select;
+	// 视口回到当时滚到的位置：否则退回去只是"同一个目录"，刚才看的那一段还得重找。
+	if (entry.scrollY > 0 || entry.scrollX > 0)
+	{
+		g.restoreScrollY = entry.scrollY;
+		g.restoreScrollX = entry.scrollX;
+	}
 	if (entry.filter.empty() || IsDrivesPath(entry.path)) return true;
 
 	// 搜索词不是白恢复的：先按内存备忘立刻贴结果，再让后台按当前内容重算。

@@ -40,6 +40,8 @@ void LoadSession();
 void RebuildVisible();
 // 扫描结果回来后按目录内容决定是否切大图标（手动值优先）。
 void ApplyAutoMediaView();
+// 把"切标签时记下的现场"落到刚建好的列表上；返回是否还原了滚动位置。
+bool ApplyPendingTabRestore();
 void ScheduleSearch();
 // 搜索开始/结束时各算一次位置变化，压一条历史（与资源管理器一致：
 // 搜索本身进历史，"搜索→清空"能后退回搜索结果）。

@@ -14,6 +14,29 @@ Tab* CurrentTab()
 	return &g.tabs[g.tab];
 }
 
+// 离开一个标签前，把它的现场存到它自己身上：多选、焦点项、锚点、滚动位置。
+// 正在扫描时不存（那会儿列表还是空的，存下去等于把上一次的现场抹掉）。
+static void CaptureTabState(Tab& tab)
+{
+	if (_wcsicmp(g.path.c_str(), tab.path.c_str()) != 0) return;
+	// 正在扫描而列表还是空的时候，选中项没得可存（存下去等于把上一次的现场抹掉）；
+	// 但视口滚动位置跟"列表里有没有条目"无关，照存不误（第 153 条）。
+	if (!g.scanning || !g.entries.empty())
+	{
+		tab.selectedPaths.clear();
+		tab.leadPath.clear();
+		tab.anchorPath.clear();
+		for (int i = 0; i < (int)g.entries.size(); ++i)
+		{
+			if (i == g.lead) tab.leadPath = g.entries[i].path;
+			if (i == g.anchor) tab.anchorPath = g.entries[i].path;
+			if (i < (int)g.sel.size() && g.sel[i]) tab.selectedPaths.push_back(g.entries[i].path);
+		}
+		tab.scrollY = g.scrollY;
+		tab.scrollX = g.scrollX;
+	}
+}
+
 // 真正切过去：只管激活 + 恢复目标标签自己的搜索词。
 // 谁保存"离开那个标签时"的搜索词，由外层决定（SwitchTab / CloseTab 的时机不同）。
 static void ActivateTab(int index)
@@ -25,7 +48,49 @@ static void ActivateTab(int index)
 	EnsureSidebarVisible(index);
 	std::wstring target = g.tabs[index].path;
 	std::wstring restore = g.tabs[index].filter;
+	// 先把现场捞出来：NavigateTo 进新目录会把它清掉（那是"这个标签换了目录"的意思）。
+	std::vector<std::wstring> wantSel = g.tabs[index].selectedPaths;
+	std::wstring wantLead = g.tabs[index].leadPath;
+	std::wstring wantAnchor = g.tabs[index].anchorPath;
+	const int wantScrollY = g.tabs[index].scrollY;
+	const int wantScrollX = g.tabs[index].scrollX;
+	const int wantView = g.tabs[index].view;
 	NavigateTo(target, false, true);
+	// 视图跟着标签走：NavigateTo 在"目录没有手动记录"时会退回基础视图并排队自动判定，
+	// 切回标签时那一下会把视图换掉、同时把滚动位置清零（第 152 条）。
+	// 这个标签离开时是什么视图，回来就还是什么视图。
+	if (wantView >= ViewLargeIcon && wantView <= ViewDetails)
+	{
+		g.pendingAutoViewPath.clear();
+		if (g.view != wantView)
+		{
+			g.view = wantView;
+			if (Tab* tab = CurrentTab()) tab->view = wantView;
+			g.listLayoutValid = false;
+			g.iconLabelRowsValid = false;
+		}
+	}
+	// 只在这个标签确实还停在原目录时还原；扫描结果回来时落到列表上。
+	if (_wcsicmp(g.path.c_str(), target.c_str()) == 0 &&
+		(!wantSel.empty() || !wantLead.empty() || wantScrollY > 0 || wantScrollX > 0))
+	{
+		g.restoreSel = wantSel;
+		g.restoreLead = wantLead;
+		g.restoreAnchor = wantAnchor;
+		g.restoreScrollY = wantScrollY;
+		g.restoreScrollX = wantScrollX;
+		// 切标签不是"进子目录"，别再按父目录去选一项。
+		g.selectAfterScan.clear();
+		// 目录快照已经贴好（列表里已有条目）就当场把视口摆到位，不等后台扫描那一轮，
+		// 否则先画一屏顶部再跳下来（第 152 条）。
+		if (wantScrollY > 0 && !g.visible.empty())
+		{
+			g.scrollY = wantScrollY;
+			g.scrollX = wantScrollX;
+			g.listLayoutValid = false;
+			ClampScroll();
+		}
+	}
 	// NavigateTo 一定清空搜索；这里把该标签自己的词接回来，与离开时看到的一致。
 	if (!restore.empty() && !IsDrivesPath(g.path))
 	{
@@ -41,9 +106,13 @@ static void ActivateTab(int index)
 
 void SwitchTab(int index)
 {
-	// 走之前先把当前搜索词留在原标签上；不这么做，切标签就等于把搜索扔了。
+	// 走之前先把当前搜索词、选中项、滚动位置留在原标签上；不这么做，切标签就等于全扔了。
 	// 注意只能在 g.tab 还没变的时候保存，CloseTab 那类已经改过下标的不许走这里。
-	if (Tab* old = CurrentTab()) old->filter = g.filter;
+	if (Tab* old = CurrentTab())
+	{
+		old->filter = g.filter;
+		CaptureTabState(*old);
+	}
 	ActivateTab(index);
 }
 

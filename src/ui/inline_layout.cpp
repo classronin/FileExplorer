@@ -68,6 +68,7 @@ static HDC MeasureDc()
 void FitInlineWidth()
 {
 	if (g.focus != FocusInline || !g.hwnd) return;
+	if (g.inlineTabRemark) return;
 	HDC dc = MeasureDc();
 	if (!dc) return;
 
@@ -105,6 +106,7 @@ void FitInlineWidth()
 void FitInlineHeight()
 {
 	if (g.focus != FocusInline || !g.inlineOpen || !g.hwnd || !IconViewMode()) return;
+	if (g.inlineTabRemark) return;
 	HDC dc = MeasureDc();
 	if (!dc) return;
 	int width = g.inlineRect.right - g.inlineRect.left - S(12);

@@ -36,6 +36,8 @@ static int InlineScroll(HDC dc, const RECT& text)
 
 static bool InlineMultiline()
 {
+	// 标签备注永远是单行：它在标签面板里，没有"图标视图"这回事（第 154 条）。
+	if (g.inlineTabRemark) return false;
 	// 图标视图的标签本来就是多行换行显示，编辑时必须跟标签一致地换行；
 	// 列表/详情视图的标签是单行，编辑框也保持单行。
 	return IconViewMode();
@@ -188,14 +190,9 @@ static void DrawInlineMultiline(HDC dc)
 	RestoreDC(dc, saved);
 }
 
-void DrawInline(HDC dc)
+// 单行编辑框：重命名（非图标视图）与标签备注共用这一份画法。
+static void DrawInlineSingle(HDC dc)
 {
-	if (!g.inlineOpen) return;
-	if (InlineMultiline())
-	{
-		DrawInlineMultiline(dc);
-		return;
-	}
 	Fill(dc, g.inlineRect, g.cSurface);
 	Frame(dc, g.inlineRect, g.cAccent);
 	RECT text{ g.inlineRect.left + S(6), g.inlineRect.top, g.inlineRect.right - S(6), g.inlineRect.bottom };
@@ -239,6 +236,25 @@ void DrawInline(HDC dc)
 	if (g.focus == FocusInline)
 		DrawComposition(dc, shifted, g.inlineText, g.inlineCaret, g.composition, g.fontUi);
 	RestoreDC(dc, saved);
+}
+
+void DrawInline(HDC dc)
+{
+	if (!g.inlineOpen) return;
+	// 标签备注的输入框画在标签面板里（DrawSidebar → DrawTabRemark），不进列表绘制。
+	if (g.inlineTabRemark) return;
+	if (InlineMultiline())
+	{
+		DrawInlineMultiline(dc);
+		return;
+	}
+	DrawInlineSingle(dc);
+}
+
+void DrawTabRemark(HDC dc)
+{
+	if (!g.inlineOpen || !g.inlineTabRemark) return;
+	DrawInlineSingle(dc);
 }
 static std::wstring* EditBuffer()
 {
@@ -352,8 +368,9 @@ static void AfterTextEdit()
 		g.scrollY = 0;
 		RequestVisibleThumbs();
 	}
-	if (g.focus == FocusInline) FitInlineWidth();
-	if (g.focus == FocusInline) FitInlineHeight();
+	// 标签备注的框是按标签行算好的，不能被列表那套宽高适配挪走（第 154 条）。
+	if (g.focus == FocusInline && !g.inlineTabRemark) FitInlineWidth();
+	if (g.focus == FocusInline && !g.inlineTabRemark) FitInlineHeight();
 	if (g.hwnd) InvalidateAll();
 }
 
@@ -577,7 +594,7 @@ bool EditKeyDown(WPARAM vk, bool ctrl, bool shift)
 	int* anchor = EditAnchorPtr();
 	if (!buffer || !caret || !anchor) return false;
 
-	if (vk == VK_F2 && g.focus == FocusInline)
+	if (vk == VK_F2 && g.focus == FocusInline && !g.inlineTabRemark)
 	{
 		EditSelectAll();
 		return true;
@@ -866,6 +883,32 @@ void BeginRename(int entryIndex)
 	if (g.hwnd) InvalidateAll();
 }
 
+void BeginTabRemark(int index)
+{
+	if (index < 0 || index >= (int)g.tabs.size()) return;
+	if (g.inlineOpen) CommitInline(true);
+	RECT box = SidebarItemRect(index);
+	int left = box.left + S(8);
+	int right = box.right - S(28);
+	if (right - left < S(80)) right = left + S(80);
+	g.inlineRect = RECT{ left, box.top + S(3), right, box.bottom - S(3) };
+	g.inlineAnchorX = 0;
+	g.inlineOpen = true;
+	g.inlineNewFolder = false;
+	g.inlineTabRemark = true;
+	g.inlineTarget = index;
+	g.inlineText = g.tabs[index].remark;
+	g.inlineCaret = (int)g.inlineText.size();
+	// 有备注时整段选中：直接打字就是替换，退格一次就清空。
+	g.inlineAnchor = 0;
+	g.focus = FocusInline;
+	g.caretOn = true;
+	g.composition.clear();
+	SyncCaretTimer();
+	UpdateImePosition();
+	if (g.hwnd) InvalidateAll();
+}
+
 void BeginNewFolder()
 {
 	std::wstring name = NextNewFolderName();
@@ -905,11 +948,13 @@ void BeginNewFolder()
 void CommitInline(bool accept)
 {
 	if (!g.inlineOpen) return;
+	const bool tabRemark = g.inlineTabRemark;
 	std::wstring text = Trim(g.inlineText);
 	int target = g.inlineTarget;
 
 	g.inlineOpen = false;
 	g.inlineNewFolder = false;
+	g.inlineTabRemark = false;
 	g.inlineTarget = -1;
 	g.inlineText.clear();
 	g.inlineCaret = 0;
@@ -919,6 +964,17 @@ void CommitInline(bool accept)
 	g.composition.clear();
 	SyncCaretTimer();
 
+	// 标签备注：空串就是"清掉备注"，不碰文件夹名（第 154 条）。
+	if (tabRemark)
+	{
+		if (accept && target >= 0 && target < (int)g.tabs.size())
+		{
+			g.tabs[target].remark = text;
+			SaveSession();
+		}
+		if (g.hwnd) InvalidateAll();
+		return;
+	}
 	if (accept && !text.empty())
 	{
 		DoRename(target, text);

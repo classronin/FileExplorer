@@ -580,9 +580,13 @@ static int LabelTextWidth(HDC dc, const std::wstring& text, int start, int count
 	return size.cx;
 }
 
+// 图标名的换行点只认空格和制表符。
+// 以前把 '-'、'_'、'/' 也算进来：文件名里 "-" "_" 极常见（2024-12-01、my_file），
+// 于是这些名字动不动就被切成两行，看着跟突然换行一样（第 156 条）。
+// '/' 在 Windows 文件名里本来就不合法，留在表里只会误伤。
 static bool LabelBreakAfter(wchar_t ch)
 {
-	return ch == L' ' || ch == L'\t' || ch == L'-' || ch == L'_' || ch == L'/';
+	return ch == L' ' || ch == L'\t';
 }
 
 static int LabelTextFit(HDC dc, const std::wstring& text, int start, int count, int maxWidth, int& width)
@@ -621,12 +625,17 @@ std::vector<IconLabelLine> IconLabelLayout(HDC dc, const std::wstring& text, int
 		int fit = LabelTextFit(dc, text, start, length - start, maxWidth, fitWidth);
 		if (fit <= 0) fit = 1;
 		int end = start + fit;
-		int lastBreak = -1;
-		for (int i = start + 1; i < end; ++i)
+		// 剩下的整段都放得下时不要再回头找断点：以前无条件取最后一个断点，
+		// 一个一屏能放下的名字只要含断点字符也会被硬切成两行（第 156 条）。
+		if (end < length)
 		{
-			if (LabelBreakAfter(text[i - 1])) lastBreak = i;
+			int lastBreak = -1;
+			for (int i = start + 1; i < end; ++i)
+			{
+				if (LabelBreakAfter(text[i - 1])) lastBreak = i;
+			}
+			if (lastBreak > start) end = lastBreak;
 		}
-		if (lastBreak > start) end = lastBreak;
 
 		IconLabelLine line;
 		line.start = start;

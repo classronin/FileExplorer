@@ -150,8 +150,12 @@ void UpdateImePosition();
 RECT EditRect();
 
 void BeginRename(int entryIndex);
+// 标签备注的内联编辑：编辑框落在标签行里，回车提交，Esc 取消（第 154 条）。
+void BeginTabRemark(int index);
 void BeginNewFolder();
 void CommitInline(bool accept);
+// 标签面板里画这一轮的备注输入框（列表那边不画）。
+void DrawTabRemark(HDC dc);
 
 // 删除确认（自绘）：模态，Esc/点面板外 = 取消，Enter = 默认"是"。
 void OpenDeleteConfirm(const std::vector<std::wstring>& paths);

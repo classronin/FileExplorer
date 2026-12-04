@@ -42,12 +42,20 @@ static std::wstring BuildSessionText()
 		text += std::wstring(L"lockpath=") + (tab.lockPath ? L"1" : L"0") + L"\r\n";
 		swprintf_s(line, L"view=%d\r\n", tab.view);
 		text += line;
+		// 标签备注（第 154 条）：只属于标签，不进文件名；老文件没有这行，读成空。
+		text += L"remark=" + tab.remark + L"\r\n";
 		// 历史记录 = 路径 TAB 搜索词 TAB 选中项。文件名里不可能有 TAB，用它当分隔符最省事；
 		// 老版本的 session.ini 只有路径、没有 TAB，读的时候按"无搜索词、无选中"处理。
-		for (const HistoryEntry& item : tab.back)
-			text += L"back=" + item.path + L"\t" + item.filter + L"\t" + item.select + L"\r\n";
-		for (const HistoryEntry& item : tab.forward)
-			text += L"forward=" + item.path + L"\t" + item.filter + L"\t" + item.select + L"\r\n";
+		// 第 4、5 段是视口滚动位置（Y、X），第 150 条才开始写；
+		// 老文件读到只有 1~3 段时按 0 处理，格式向后兼容。
+		auto historyLine = [](const wchar_t* key, const HistoryEntry& item)
+		{
+			wchar_t tail[48] = {};
+			swprintf_s(tail, L"\t%d\t%d", item.scrollY, item.scrollX);
+			return std::wstring(key) + item.path + L"\t" + item.filter + L"\t" + item.select + tail + L"\r\n";
+		};
+		for (const HistoryEntry& item : tab.back) text += historyLine(L"back=", item);
+		for (const HistoryEntry& item : tab.forward) text += historyLine(L"forward=", item);
 	}
 	return text;
 }
@@ -95,6 +103,7 @@ void LoadSession()
 		else if (active && key == L"path") active->path = value;
 		else if (active && key == L"locked") active->locked = value == L"1";
 		else if (active && key == L"lockpath") active->lockPath = value == L"1";
+		else if (active && key == L"remark") active->remark = value;
 		else if (active && key == L"view")
 		{
 			int view = _wtoi(value.c_str());
@@ -102,20 +111,34 @@ void LoadSession()
 		}
 		else if (active && (key == L"back" || key == L"forward"))
 		{
-			// "路径 TAB 搜索词 TAB 选中项"。老文件没有 TAB：整行就是路径。
+			// "路径 TAB 搜索词 TAB 选中项 TAB 滚动Y TAB 滚动X"。
+			// 老文件没有 TAB，或者只有前几段：缺的按 0 / 空处理。
 			HistoryEntry entry;
-			size_t first = value.find(L'\t');
-			if (first == std::wstring::npos) entry.path = value;
-			else
+			std::vector<std::wstring> parts;
+			size_t start = 0;
+			for (;;)
 			{
-				entry.path = value.substr(0, first);
-				size_t second = value.find(L'\t', first + 1);
-				if (second == std::wstring::npos) entry.filter = value.substr(first + 1);
-				else
+				size_t tabAt = value.find(L'\t', start);
+				if (tabAt == std::wstring::npos)
 				{
-					entry.filter = value.substr(first + 1, second - first - 1);
-					entry.select = value.substr(second + 1);
+					parts.push_back(value.substr(start));
+					break;
 				}
+				parts.push_back(value.substr(start, tabAt - start));
+				start = tabAt + 1;
+			}
+			entry.path = parts[0];
+			if (parts.size() > 1) entry.filter = parts[1];
+			if (parts.size() > 2) entry.select = parts[2];
+			if (parts.size() > 3)
+			{
+				entry.scrollY = _wtoi(parts[3].c_str());
+				if (entry.scrollY < 0) entry.scrollY = 0;
+			}
+			if (parts.size() > 4)
+			{
+				entry.scrollX = _wtoi(parts[4].c_str());
+				if (entry.scrollX < 0) entry.scrollX = 0;
 			}
 			if (key == L"back") active->back.push_back(entry);
 			else active->forward.push_back(entry);

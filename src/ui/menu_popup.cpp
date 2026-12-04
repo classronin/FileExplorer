@@ -110,6 +110,8 @@ void OpenSidebarMenu(const RECT& anchor, int tabIndex)
 	std::vector<PanelItem> items;
 	if (tabIndex >= 0 && tabIndex < (int)g.tabs.size())
 	{
+		// "备注"放第一位（第 154 条）：标签上最常改的就是它。
+		items.push_back({ L"备注", CmdTabRemark, false, false });
 		bool locked = g.tabs[tabIndex].locked;
 		items.push_back({ locked ? L"解锁" : L"锁定", CmdTabLock, false, false });
 		bool pathLocked = g.tabs[tabIndex].lockPath;
@@ -699,6 +701,11 @@ static void RunPanelCommand(int command)
 		g.listLayoutValid = false;
 		SaveConfig();
 		if (g.hwnd) InvalidateAll();
+		return;
+	}
+	if (command == CmdTabRemark)
+	{
+		if (panel.tabIndex >= 0 && panel.tabIndex < (int)g.tabs.size()) BeginTabRemark(panel.tabIndex);
 		return;
 	}
 	if (command == CmdTabLock)

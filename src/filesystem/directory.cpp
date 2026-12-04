@@ -344,8 +344,10 @@ bool ImageDimensions(const std::wstring& path, int& width, int& height, int* dur
 		store->Release();
 	}
 	if (width > 0 && height > 0) return true;
-	if (!video) return true;
-	if (!IsImageFile(name)) return durationSec ? *durationSec >= 0 : false;
+	// 视频没有第二条路可走（WIC 不解视频容器）：属性里没有就是没有。
+	// 旧写法先 `if (!video) return true;`，图片永远走不到下面的 WIC，
+	// 那段退路从来没执行过（属性处理器缺失的 .webp/.svg 就只能永远"未知"）。
+	if (video) return durationSec ? *durationSec >= 0 : false;
 
 	// 属性处理器缺失时退回 WIC 读取图片头，不完整解码像素。
 	IWICImagingFactory* factory = nullptr;

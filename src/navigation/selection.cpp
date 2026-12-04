@@ -40,7 +40,8 @@ static void LowerInto(const std::wstring& value, std::wstring& out)
 
 void RebuildVisible()
 {
-	g.scrollX = 0;
+	// 换目录/改筛选/排序时横向位置该回最左；但切标签带回来的现场要留住（第 153 条）。
+	if (g.restoreScrollY < 0) g.scrollX = 0;
 	g.listLayoutValid = false;
 	g.iconLabelRowsValid = false;
 	ResetDriveTileWidth();
@@ -143,22 +144,26 @@ void ApplyAutoMediaView()
 	int manual = ViewDetails;
 	if (DirViewLoad(g.path, manual)) return;   // 手动值优先
 
-	int files = 0;
+	// 非媒体文件到这个数就不再自动切：装了 3 个以上文档/压缩包/程序的目录
+	// 是工作目录，切过去只会让列表变成一片图标。
+	constexpr int kAutoViewNonMediaLimit = 3;
+
 	int images = 0;
 	int videos = 0;
+	int others = 0;
 	for (const Entry& entry : g.entries)
 	{
 		if (entry.isDir) continue;
-		++files;
 		if (IsImageFile(entry.name)) ++images;
 		else if (IsVideoFile(entry.name)) ++videos;
+		else ++others;
 	}
-	if (files < 4) return;
+	if (others >= kAutoViewNonMediaLimit) return;
 
-	// 图像、视频各自按 60% 判定，都命中时取数量多的那一边；
-	// 目标视图来自设置面板（大图标 / 超大图标），不是写死大图标。
-	const bool imageHit = g.autoImageView && images * 100 >= files * 60;
-	const bool videoHit = g.autoVideoView && videos * 100 >= files * 60;
+	// 阈值：图像、视频各 1 个就切，两档视图（大图标 / 超大图标）共用这一条。
+	// 旧规则是"文件数 ≥ 4 且媒体占 60%"，只有一整目录截图才进得去。
+	const bool imageHit = g.autoImageView && images > 0;
+	const bool videoHit = g.autoVideoView && videos > 0;
 	int target = -1;
 	if (imageHit && videoHit)
 		target = images >= videos ? g.autoImageViewMode : g.autoVideoViewMode;
@@ -169,8 +174,13 @@ void ApplyAutoMediaView()
 
 	g.view = target;
 	if (Tab* tab = CurrentTab()) tab->view = g.view;
-	g.scrollY = 0;
-	g.scrollX = 0;
+	// 切标签带回来的滚动现场优先：图片目录每次进来都会自动切视图，
+	// 这里顺手把 scrollY 清零的话，滚到 250.jpg 切走再切回又回到顶部（第 152 条）。
+	if (g.restoreScrollY < 0)
+	{
+		g.scrollY = 0;
+		g.scrollX = 0;
+	}
 	g.listLayoutValid = false;
 	g.iconLabelRowsValid = false;
 	ResetDriveTileWidth();
@@ -280,8 +290,77 @@ static bool RecallSearchResult(const std::wstring& path, const std::wstring& que
 	return false;
 }
 
+// 切标签留下的现场落到列表上：多选、焦点、锚点按路径重新找；滚动位置直接还原。
+// 返回 true 表示这次真的还原了滚动位置（调用方据此决定别再自动滚到选中项）。
+bool ApplyPendingTabRestore()
+{
+	const bool wantScroll = g.restoreScrollY >= 0 && !g.pasteSelectArmed;
+	const bool wantSel = !g.restoreSel.empty() || !g.restoreLead.empty();
+	if (!wantSel && !wantScroll)
+	{
+		g.restoreSel.clear();
+		g.restoreLead.clear();
+		g.restoreAnchor.clear();
+		g.restoreScrollY = -1;
+		return false;
+	}
+
+	bool restoredScroll = false;
+	if (wantSel)
+	{
+		g.sel.assign(g.entries.size(), 0);
+		g.lead = -1;
+		g.anchor = -1;
+		for (const std::wstring& path : g.restoreSel)
+		{
+			for (int i = 0; i < (int)g.entries.size(); ++i)
+			{
+				if (_wcsicmp(g.entries[i].path.c_str(), path.c_str()) != 0) continue;
+				g.sel[i] = 1;
+				break;
+			}
+		}
+		for (int i = 0; i < (int)g.entries.size() && !g.restoreLead.empty(); ++i)
+		{
+			if (_wcsicmp(g.entries[i].path.c_str(), g.restoreLead.c_str()) != 0) continue;
+			g.lead = i;
+			break;
+		}
+		for (int i = 0; i < (int)g.entries.size() && !g.restoreAnchor.empty(); ++i)
+		{
+			if (_wcsicmp(g.entries[i].path.c_str(), g.restoreAnchor.c_str()) != 0) continue;
+			g.anchor = i;
+			break;
+		}
+		if (g.anchor < 0) g.anchor = g.lead;
+	}
+	if (wantScroll)
+	{
+		g.scrollY = g.restoreScrollY;
+		g.scrollX = g.restoreScrollX;
+		restoredScroll = true;
+	}
+
+	g.restoreSel.clear();
+	g.restoreLead.clear();
+	g.restoreAnchor.clear();
+	// 滚动位置不在这里作废：调用点后面还会自动判定视图（ApplyAutoMediaView），
+	// 那一手要能看见"这次是切标签带回来的现场"从而不清零（第 153 条）。
+	// 真正作废的时机是 NavigateTo（换目录）和用户自己滚动。
+	return restoredScroll;
+}
+
 void ApplySearchEntries(std::vector<Entry>&& entries)
 {
+	// 结果集重算不该把已经选中的项弄丢：先按路径记下来，落地后再选回去。
+	// （切标签的现场在下面 ApplyPendingTabRestore 里盖过这一层，优先级更高。）
+	std::vector<std::wstring> keepSelected;
+	std::wstring keepLead;
+	for (int i = 0; i < (int)g.entries.size(); ++i)
+	{
+		if (i == g.lead) keepLead = g.entries[i].path;
+		if (i < (int)g.sel.size() && g.sel[i]) keepSelected.push_back(g.entries[i].path);
+	}
 	// 结果落进内存备忘（下次同一个词直接用），然后才搬给视图。
 	RememberSearchResult(g.path, g.filter, entries);
 	g.entries = std::move(entries);
@@ -298,8 +377,34 @@ void ApplySearchEntries(std::vector<Entry>&& entries)
 	g.marqueeBase.clear();
 	g.scrollY = 0;
 	g.scrollX = 0;
+	for (const std::wstring& path : keepSelected)
+	{
+		for (int i = 0; i < (int)g.entries.size(); ++i)
+		{
+			if (_wcsicmp(g.entries[i].path.c_str(), path.c_str()) != 0) continue;
+			g.sel[i] = 1;
+			if (g.lead < 0) g.lead = i;
+			break;
+		}
+	}
+	if (g.lead < 0 && !keepLead.empty())
+	{
+		for (int i = 0; i < (int)g.entries.size(); ++i)
+		{
+			if (_wcsicmp(g.entries[i].path.c_str(), keepLead.c_str()) != 0) continue;
+			g.lead = i;
+			break;
+		}
+	}
+	if (g.lead >= 0) g.anchor = g.lead;
 	RebuildVisible();
 	ClampScroll();
+	// 切标签进来的搜索视图：把当时选中的那几项还回去。
+	if (ApplyPendingTabRestore())
+	{
+		g.listLayoutValid = false;
+		ClampScroll();
+	}
 	RequestVisibleThumbs();
 	if (g.hwnd) InvalidateAll();
 }

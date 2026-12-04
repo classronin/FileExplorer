@@ -1,5 +1,6 @@
 #include "ui/ui.h"
 #include "ui/pane.h"
+#include "ui/popup_state.h"
 #include "ui/chrome_parts.h"
 #include "platform/platform.h"
 #include "navigation/navigation.h"
@@ -224,8 +225,26 @@ void DrawSidebar(HDC dc)
 		if (i == g.dropTab) Frame(dc, box, g.cAccent);
 
 		RECT textRect{ box.left + S(12), box.top, box.right - S(30), box.bottom };
-		Text(dc, g.tabs[i].name, textRect, g.cText, selected ? g.fontBold : g.fontUi,
-			DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+		// 正在编辑这一个标签的备注时，名字那段先让位给输入框（第 154 条）。
+		if (!(g.inlineTabRemark && g.inlineTarget == i))
+		{
+			HFONT font = selected ? g.fontBold : g.fontUi;
+			if (!g.tabs[i].remark.empty())
+			{
+				// 备注排在标签名前面，颜色和标签名一样（深色主题白、浅色主题黑），
+				// 不用灰色压一档：那样在两种主题下都发灰，看着像禁用文字（第 155 条）。
+				SIZE measured = MeasureText(g.tabs[i].remark, font);
+				int available = textRect.right - textRect.left;
+				int width = (std::min)((int)measured.cx, available);
+				RECT remarkRect{ textRect.left, textRect.top, textRect.left + width, textRect.bottom };
+				Text(dc, g.tabs[i].remark, remarkRect, g.cText, font,
+					DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+				textRect.left += width;
+				if (textRect.left + S(6) < textRect.right) textRect.left += S(6);
+			}
+			Text(dc, g.tabs[i].name, textRect, g.cText, font,
+				DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+		}
 
 		RECT iconBox{ box.right - S(24), box.top + (TabRowH() - S(12)) / 2, box.right - S(12), box.top + (TabRowH() + S(12)) / 2 };
 		if (g.tabs[i].locked || g.tabs[i].lockPath)
@@ -250,6 +269,9 @@ void DrawSidebar(HDC dc)
 		}
 	}
 
+	// 标签备注的输入框就画在标签行上（和列表里的内联重命名同一套编辑状态）。
+	DrawTabRemark(dc);
+
 	// 滚动条：面板右缘一块实心底板 + 滑块，画在标签面板自己的绘制里
 	// （参考 E:\GitHub\C\Bookmark\src\bookmark_app.cpp 的 DrawScrollThumb / DragScrollBar：
 	//  底板用面板同一个底色，滑块用主文字色按 92% 混合，拖动时滑块顶部由像素位置直接决定）。
@@ -257,8 +279,9 @@ void DrawSidebar(HDC dc)
 	{
 		int width = SidebarScrollWidth();
 		// 右缘那 1px 是面板自己的分隔线（上面刚画过），板子停在它左边，别把线盖掉。
-		RECT panel{ rc.right - 1 - width, rc.top, rc.right - 1, rc.bottom };
-		Fill(dc, panel, g.cBg);
+		// 变量别叫 panel：ui/popup_state.h 里有个全局 panel（右键菜单状态），叫同名会 C4459。
+		RECT board{ rc.right - 1 - width, rc.top, rc.right - 1, rc.bottom };
+		Fill(dc, board, g.cBg);
 
 		int track = rc.bottom - rc.top;
 		int content = SidebarContentH();
@@ -267,7 +290,7 @@ void DrawSidebar(HDC dc)
 		if (y > rc.bottom - thumb) y = rc.bottom - thumb;
 		if (y < rc.top) y = rc.top;
 
-		RECT bar{ panel.left + S(6), y, panel.right - S(6), y + thumb };
+		RECT bar{ board.left + S(6), y, board.right - S(6), y + thumb };
 		// 悬停只提亮，不动位置——实体滚动条也是这样：光标压上去滑块不跳。
 		bool hot = g.sidebarScrollDrag || g.hoverSidebarScroll;
 		Fill(dc, bar, hot ? Mix(g.cBg, g.cText, 58) : Mix(g.cBg, g.cDim, 92));

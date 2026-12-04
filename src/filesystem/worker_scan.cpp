@@ -223,6 +223,9 @@ void HandleScanMessage(LPARAM lParam)
 			}
 		}
 		if (g.anchor < 0) g.anchor = g.lead;
+		// 切标签回来的现场：多选/焦点/锚点/滚动位置，按路径落到这次扫描结果上。
+		const bool tabScroll = ApplyPendingTabRestore();
+		if (tabScroll) g.listLayoutValid = false;
 		// 粘贴后的自动选中：选中"这次扫描才出现"的条目（粘贴出来的东西），放在最后，
 		// 覆盖上面恢复的旧选择。不按目标名字猜：重名被 Shell 改成"文件 (2).ext"时，
 		// 猜名字会选错甚至选不中。
@@ -269,7 +272,8 @@ void HandleScanMessage(LPARAM lParam)
 			g.marqueeBase.clear();
 			RebuildVisible();
 			ClampScroll();
-			if (g.lead >= 0)
+			// 还原了滚动位置就别再把它滚走（第 149 条）。
+			if (g.lead >= 0 && !tabScroll)
 			{
 				for (int i = 0; i < (int)g.visible.size(); ++i)
 				{
@@ -299,7 +303,33 @@ void HandleScanMessage(LPARAM lParam)
 			}
 		}
 
-		if (structuralChange || visualChange)
+		// 现场最后落一次：换视图（ApplyAutoMediaView）、重建可见表（RebuildVisible）、
+		// 自动滚到某项（EnsureVisible）都可能动过滚动量，这里按快照收口（第 153 条）。
+		if (tabScroll && g.restoreScrollY >= 0)
+		{
+			g.scrollY = g.restoreScrollY;
+			g.scrollX = g.restoreScrollX;
+			g.listLayoutValid = false;
+			g.iconLabelRowsValid = false;
+			ClampScroll();
+			// 兜底：视图换过、行高对不上时像素位置可能偏，至少把焦点项摆进视口，
+			// 视觉上停在用户选中的那一项附近，不会再是顶部。
+			if (g.lead >= 0)
+			{
+				for (int i = 0; i < (int)g.visible.size(); ++i)
+				{
+					if (g.visible[i] != g.lead) continue;
+					EnsureVisible(i);
+					break;
+				}
+			}
+			// 这次导航的现场到此用完：再留着会让之后的监视器刷新把你后来的滚动顶回去。
+			g.restoreScrollY = -1;
+			g.restoreScrollX = 0;
+		}
+
+		// 只还原了滚动位置时，列表结构没变但画面必须重画，否则视口看着没动。
+		if (structuralChange || visualChange || tabScroll)
 		{
 			RequestVisibleThumbs();
 			if (g.hwnd) InvalidateAll();

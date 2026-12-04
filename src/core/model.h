@@ -19,6 +19,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #pragma comment(lib, "user32.lib")
@@ -125,6 +126,8 @@ enum Command
 	CmdTabClose,
 	CmdTabLock,
 	CmdTabLockPath,
+	// 右键标签"备注"：给这个标签写一段说明，显示在标签名前面，不改文件夹名。
+	CmdTabRemark,
 	CmdTabAddCurrent,
 	CmdUndo,
 	CmdRedo,
@@ -174,12 +177,19 @@ struct HistoryEntry
 	std::wstring path;
 	std::wstring filter;
 	std::wstring select;   // 离开时列表里"当前项"的完整路径，回来时尽量重新选中
+	// 离开时视口滚到哪。滚动位置也是"那一眼"的一部分：只还原目录和选中，
+	// 退回去还是得自己再找一遍刚才看到的东西（第 150 条）。
+	int scrollY = 0;
+	int scrollX = 0;
 };
 
 struct Tab
 {
 	std::wstring path;
 	std::wstring name;
+	// 标签备注（第 154 条）：给这个标签起的说明字，画在标签名前面。
+	// 它只属于标签，不改文件夹名，换目录时也不跟着走（NavigateTo 会清掉）。
+	std::wstring remark;
 	// 该标签自己的搜索词。搜索状态是"每个标签一份"：在搜索里右键打开新标签，
 	// 原来那个标签的结果必须还在，切回来不该变成空目录（第 103 条）。
 	std::wstring filter;
@@ -188,6 +198,13 @@ struct Tab
 	int view = ViewDetails;
 	std::vector<HistoryEntry> back;
 	std::vector<HistoryEntry> forward;
+	// 离开这个标签时的现场（第 149 条）：多选、焦点项、锚点、滚动位置。
+	// 切回来时按路径重新落到列表上；目录内容变了，找不到的条目自动跳过。
+	std::vector<std::wstring> selectedPaths;
+	std::wstring leadPath;
+	std::wstring anchorPath;
+	int scrollY = 0;
+	int scrollX = 0;
 };
 
 // 我们自己维护的"打开方式"：按扩展名记，用户自己挑的应用，不碰系统关联。
@@ -210,6 +227,9 @@ struct Thumb{
 	int contentH = 0;
 	// 这张是"抽不出缩略图时退回的文件图标"，不是真预览：显示时不能放大。
 	bool iconFallback = false;
+	// 最近一次被画到的时间刻度。淘汰时挑最小的那张（LRU），
+	// 不再按"先进先出"：翻过 320 项再翻回来，FIFO 会全部重新抽（第 151 条）。
+	ULONGLONG used = 0;
 };
 
 struct App
@@ -292,6 +312,14 @@ struct App
 	// 粘贴目标路径（仅覆盖粘贴时用得上：路径没变，扫描里不算"新增"，但用户要看到它被选中）。
 	std::vector<std::wstring> pasteSelectPaths;
 
+	// 切标签时记下、等扫描结果回来再落的现场。存在这里是因为切换标签一定重新扫描，
+	// 结果回来之前列表里还没有那些条目（见 navigation/tabs.cpp 与 ApplyPendingTabRestore）。
+	std::vector<std::wstring> restoreSel;
+	std::wstring restoreLead;
+	std::wstring restoreAnchor;
+	int restoreScrollY = -1;
+	int restoreScrollX = 0;
+
 	std::vector<Entry> entries;
 	std::vector<Entry> directoryEntries;
 	std::vector<int> visible;
@@ -318,6 +346,9 @@ struct App
 	bool listHasHScroll = false;
 
 	std::vector<Thumb> thumbs;
+	// 「小写路径|尺寸」→ thumbs 下标。绘制时 O(1) 查，
+	// 原先是每帧对整张表线性扫（可见数 × 320 次 wstring 比较，第 151 条）。
+	std::unordered_map<std::wstring, size_t> thumbIndex;
 	// "打开方式"表：配置里的 [openwith] 段，读写见 platform/settings.cpp。
 	std::vector<OpenWithApp> openWith;
 
@@ -342,6 +373,8 @@ struct App
 
 	bool inlineOpen = false;
 	bool inlineNewFolder = false;
+	// 这一轮内联编辑框编辑的是标签备注，不是文件/文件夹名（第 154 条）。
+	bool inlineTabRemark = false;
 	std::wstring inlineText;
 	int inlineCaret = 0;
 	int inlineAnchor = 0;

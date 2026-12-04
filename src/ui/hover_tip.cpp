@@ -55,10 +55,11 @@ constexpr wchar_t kTipClass[] = L"FileExplorerHoverTip";
 
 int TipPad() { return S(9); }
 
+// 行高 = 字体自身的 tmHeight（含上伸/下伸），不再额外加 4px：
+// 原来一行是 tmHeight+4，三行提示比资源管理器的 tooltip 松一截（第 148 条）。
+// 也不做 static 缓存：缓存的是当初那个字体的度量，设置里改字号后行高会留在旧值。
 int TipLineHeight()
 {
-	static int height = 0;
-	if (height > 0) return height;
 	HFONT font = g.fontUi ? g.fontUi : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
 	HDC dc = CreateCompatibleDC(nullptr);
 	HGDIOBJ old = SelectObject(dc, font);
@@ -66,8 +67,8 @@ int TipLineHeight()
 	GetTextMetricsW(dc, &metrics);
 	SelectObject(dc, old);
 	DeleteDC(dc);
-	height = metrics.tmHeight + S(4);
-	if (height <= 0) height = S(20);
+	int height = metrics.tmHeight + metrics.tmExternalLeading;
+	if (height <= 0) height = S(16);
 	return height;
 }
 
@@ -88,22 +89,35 @@ std::wstring SizeLine(const Entry& entry)
 	return L"大小：" + FormatSize(folderSize);
 }
 
-// 第二行：图片给分辨率，视频给时长；其它类型返回空串（不画第二行）。
-std::wstring DetailLine(const Entry& entry)
+// "读取中…"和"未知"必须分开：gDimensionDone 一旦记过这条路径就不会再问，
+// 一直显示"读取中…"就是骗人（第 145 条用户报的就是这个）。
+std::wstring DurationLine(const Entry& entry)
 {
-	if (VideoEntry(entry))
+	if (entry.durationSec >= 0) return L"时长：" + FormatDuration(entry.durationSec);
+	return DimensionReading(entry.path) ? std::wstring(L"时长：读取中…") : std::wstring(L"时长：未知");
+}
+
+std::wstring ResolutionLine(const Entry& entry)
+{
+	if (entry.imageW > 0 && entry.imageH > 0)
 	{
-		if (entry.durationSec < 0) return L"时长：读取中…";
-		return L"时长：" + FormatDuration(entry.durationSec);
-	}
-	if (ImageEntry(entry))
-	{
-		if (entry.imageW <= 0 || entry.imageH <= 0) return L"分辨率：读取中…";
 		wchar_t buffer[48] = {};
 		swprintf_s(buffer, L"分辨率：%d × %d", entry.imageW, entry.imageH);
 		return buffer;
 	}
-	return std::wstring();
+	return DimensionReading(entry.path) ? std::wstring(L"分辨率：读取中…") : std::wstring(L"分辨率：未知");
+}
+
+// 第二行起：图片给分辨率；视频给分辨率、时长。其它类型不画细节行。
+void DetailLines(const Entry& entry, std::vector<std::wstring>& lines)
+{
+	if (VideoEntry(entry))
+	{
+		lines.push_back(ResolutionLine(entry));
+		lines.push_back(DurationLine(entry));
+		return;
+	}
+	if (ImageEntry(entry)) lines.push_back(ResolutionLine(entry));
 }
 
 // 提示框的行：条目模式是"大小 / 细节"两行，地址栏模式是整条长路径按 `\` 折行。
@@ -125,8 +139,7 @@ void TipLines(HDC dc, std::vector<std::wstring>& lines, int& width)
 		else
 		{
 			lines.push_back(SizeLine(gTipEntry));
-			std::wstring second = DetailLine(gTipEntry);
-			if (!second.empty()) lines.push_back(second);
+			DetailLines(gTipEntry, lines);
 		}
 	}
 	else
@@ -443,7 +456,9 @@ void ShowTip()
 		// 过期才重新遍历；没命中缓存时它顺便就是"开始统计"。
 		RequestFolderSize(gTipEntry.path);
 	}
-	else if (VideoEntry(gTipEntry) && gTipEntry.durationSec < 0) needDimension = true;
+	else if (VideoEntry(gTipEntry) &&
+		(gTipEntry.durationSec < 0 || gTipEntry.imageW <= 0 || gTipEntry.imageH <= 0))
+		needDimension = true;
 	else if (ImageEntry(gTipEntry) && (gTipEntry.imageW <= 0 || gTipEntry.imageH <= 0)) needDimension = true;
 	if (needDimension && !DimensionPending(gTipEntry.path)) RequestDimension(gTipEntry.path);
 

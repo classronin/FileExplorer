@@ -83,6 +83,8 @@ void ClearThumbs();
 void RenameThumbPathsInMemory(const std::wstring& oldPath, const std::wstring& newPath, bool directory);
 void RequestDimension(const std::wstring& path);
 bool DimensionPending(const std::wstring& path);
+// 排队中且未超时（提示框据此区分"读取中…"和"未知"）。
+bool DimensionReading(const std::wstring& path);
 void HandleDimensionMessage(LPARAM lParam);
 
 // 文件夹体积：后台单线程统计 + 持久化缓存（FileExplorer.data\cache\sizes.db）。

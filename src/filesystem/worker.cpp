@@ -70,6 +70,15 @@ std::deque<Job> gJobs;
 std::vector<std::thread> gThumbThreads;
 std::condition_variable gThumbCv;
 std::deque<Job> gThumbJobs;
+// 尺寸/时长同样单独一条队列：读它要走 Shell 属性处理器，正在被写入、加锁或
+// 放在云端的视频会把一次调用拖到几百毫秒以上。挤在扫描线程上时，同屏其它视频
+// 乃至换目录都得排在它后面，用户看到的就是"别的视频也一直在读取中"。
+std::vector<std::thread> gDimensionThreads;
+std::condition_variable gDimensionCv;
+std::deque<Job> gDimensionJobs;
+std::unordered_map<std::wstring, ULONGLONG> gDimensionStart;   // 小写路径 → 排队时刻
+// 超过这么久还没回来，提示框就从"读取中…"改成"未知"，结果晚到再原地替换。
+constexpr ULONGLONG kDimensionReadTimeoutMs = 2500;
 bool gQuit = false;
 bool gStarted = false;
 
@@ -106,6 +115,8 @@ std::wstring LowerKey(const std::wstring& value)
 // 并发抽帧线程数。Shell 抽帧在代理进程里跑，占的是它的 CPU；
 // 4 条和资源管理器一屏的量级相当，再多只会让慢盘排队更长。
 constexpr int kThumbThreads = 4;
+// 尺寸读取是纯属性查询（几十毫秒），两条就够；再多只是让被锁住的视频占更多线程。
+constexpr int kDimensionThreads = 2;
 
 void WorkerLoop()
 {
@@ -165,12 +176,8 @@ void WorkerLoop()
 		}
 		else
 		{
-			DimensionResult* result = new DimensionResult();
-			result->path = job.path;
-			ImageDimensions(job.path, result->width, result->height, &result->durationSec);
-			HWND target = g.hwnd;
-			if (target) PostMessageW(target, kMsgDimension, 0, (LPARAM)result);
-			else delete result;
+			// 走到这里说明队列里混进了未知类型：丢掉了事，别静默占着线程。
+			continue;
 		}
 	}
 	DirCacheClose();
@@ -236,12 +243,46 @@ void ThumbLoop()
 	if (SUCCEEDED(hrCo)) CoUninitialize();
 }
 
+void DimensionLoop()
+{
+	// 同 WorkerLoop：COM 起不来也继续，单条读取自己有失败分支。
+	const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+	for (;;)
+	{
+		Job job;
+		{
+			std::unique_lock<std::mutex> lock(gMutex);
+			gDimensionCv.wait(lock, [] { return gQuit || !gDimensionJobs.empty(); });
+			if (gQuit && gDimensionJobs.empty()) break;
+			job = gDimensionJobs.front();
+			gDimensionJobs.pop_front();
+		}
+		DimensionResult* result = new DimensionResult();
+		result->path = job.path;
+		ImageDimensions(job.path, result->width, result->height, &result->durationSec);
+		HWND target = g.hwnd;
+		if (target) PostMessageW(target, kMsgDimension, 0, (LPARAM)result);
+		else delete result;
+	}
+	if (SUCCEEDED(hrCo)) CoUninitialize();
+}
+
 std::wstring ThumbKey(const std::wstring& path, int size)
 {
 	wchar_t suffix[32] = {};
 	swprintf_s(suffix, L"|%d", size);
 	return path + suffix;
 }
+
+// 内存表的键：小写路径 + 尺寸。Windows 路径不区分大小写，
+// 这里统一成小写，免得同一个文件因为大小写不同存成两条。
+std::wstring ThumbIndexKey(const std::wstring& path, int size)
+{
+	return ThumbKey(LowerKey(path), size);
+}
+
+// LRU 用的时间刻度，只在 UI 线程动（查表、提交都在 UI 线程）。
+ULONGLONG gThumbUseTick = 0;
 }
 
 void StartWorker()
@@ -252,6 +293,8 @@ void StartWorker()
 	gThread = std::thread(WorkerLoop);
 	gThumbThreads.clear();
 	for (int i = 0; i < kThumbThreads; ++i) gThumbThreads.emplace_back(ThumbLoop);
+	gDimensionThreads.clear();
+	for (int i = 0; i < kDimensionThreads; ++i) gDimensionThreads.emplace_back(DimensionLoop);
 }
 
 void StopWorker()
@@ -263,18 +306,26 @@ void StopWorker()
 	}
 	gCv.notify_all();
 	gThumbCv.notify_all();
+	gDimensionCv.notify_all();
 	if (gThread.joinable()) gThread.join();
 	for (std::thread& thread : gThumbThreads)
 	{
 		if (thread.joinable()) thread.join();
 	}
 	gThumbThreads.clear();
+	for (std::thread& thread : gDimensionThreads)
+	{
+		if (thread.joinable()) thread.join();
+	}
+	gDimensionThreads.clear();
 	ThumbCacheClose();
 	gStarted = false;
 	gJobs.clear();
 	gThumbJobs.clear();
+	gDimensionJobs.clear();
 	gPending.clear();
 	gDimensionPending.clear();
+	gDimensionStart.clear();
 }
 
 void RequestScan(const std::wstring& path, uint64_t generation)
@@ -299,6 +350,12 @@ void RequestScan(const std::wstring& path, uint64_t generation)
 		gThumbJobs.clear();
 		// 失败记忆只在本视图内有效：进目录/刷新=新的一次机会。
 		gFailed.clear();
+		// 尺寸/时长同理：旧版这两张表从不清，取不到属性的视频会永远停在
+		// "时长：读取中…"（gDimensionDone 记过就不再排队，等于把失败当成了结果）。
+		gDimensionJobs.clear();
+		gDimensionPending.clear();
+		gDimensionDone.clear();
+		gDimensionStart.clear();
 		gUpgrade.clear();
 		// 首帧探测也只在本视图内各试一次。
 		gSyncProbeTried.clear();
@@ -362,20 +419,32 @@ void RequestDimension(const std::wstring& path)
 	if (gDimensionPending.find(key) != gDimensionPending.end()) return;
 	if (gDimensionDone.find(key) != gDimensionDone.end()) return;
 	gDimensionPending.insert(key);
+	gDimensionStart[key] = GetTickCount64();
 
 	Job job;
 	job.kind = JobDimension;
 	job.path = path;
 	{
 		std::lock_guard<std::mutex> lock(gMutex);
-		gJobs.push_back(job);
+		gDimensionJobs.push_back(job);
 	}
-	gCv.notify_one();
+	gDimensionCv.notify_one();
 }
 
 bool DimensionPending(const std::wstring& path)
 {
 	return gDimensionPending.find(LowerKey(path)) != gDimensionPending.end();
+}
+
+// 排队中且没超时才算"读取中"：被占用/加锁的视频会让属性处理器卡住，
+// 一直显示"读取中…"就是把卡住说成了正在读。
+bool DimensionReading(const std::wstring& path)
+{
+	std::wstring key = LowerKey(path);
+	if (gDimensionPending.find(key) == gDimensionPending.end()) return false;
+	auto it = gDimensionStart.find(key);
+	if (it == gDimensionStart.end()) return true;
+	return GetTickCount64() - it->second < kDimensionReadTimeoutMs;
 }
 
 bool ThumbPending(const std::wstring& path, int size)
@@ -420,24 +489,23 @@ void MarkThumbUpgradeTried(const std::wstring& path, int size)
 // stamp != 0：只认时间戳一致的缩略图，用于判断「是否还需要重新取图」。
 Thumb* FindThumb(const std::wstring& path, int size, uint64_t stamp)
 {
-	for (Thumb& thumb : g.thumbs)
-	{
-		if (thumb.size != size || thumb.path != path) continue;
-		if (stamp && thumb.stamp != stamp) continue;
-		return &thumb;
-	}
-	return nullptr;
+	auto it = g.thumbIndex.find(ThumbIndexKey(path, size));
+	if (it == g.thumbIndex.end() || it->second >= g.thumbs.size()) return nullptr;
+	Thumb& thumb = g.thumbs[it->second];
+	if (stamp && thumb.stamp != stamp) return nullptr;
+	thumb.used = ++gThumbUseTick;
+	return &thumb;
 }
 
 // 绘制用：不管时间戳，先拿手上已有的那张。新图到达前继续显示旧预览，
 // 避免超大图标下一次刷新时先闪一个 32px 回退图标。
 Thumb* FindThumbAny(const std::wstring& path, int size)
 {
-	for (Thumb& thumb : g.thumbs)
-	{
-		if (thumb.size == size && thumb.path == path) return &thumb;
-	}
-	return nullptr;
+	auto it = g.thumbIndex.find(ThumbIndexKey(path, size));
+	if (it == g.thumbIndex.end() || it->second >= g.thumbs.size()) return nullptr;
+	Thumb& thumb = g.thumbs[it->second];
+	thumb.used = ++gThumbUseTick;
+	return &thumb;
 }
 
 void InvalidateThumbForPath(const std::wstring& path)
@@ -518,6 +586,35 @@ void RenameThumbPathsInMemory(const std::wstring& oldPath, const std::wstring& n
 			thumb.path = newPath + thumb.path.substr(oldPath.size());
 		}
 	}
+	// 路径变了，索引也得跟着重建（表里存的是下标，不是键）。
+	// 改名可能撞上已经存在的"路径|尺寸"（例如把 a.jpg 改成 b.jpg，而 b.jpg 的图在表里）：
+	// 直接覆盖索引会留下一条谁也查不到的孤儿，索引条数就和表脱节了——
+	// 这里按"同一键只留一条，留最近用过的"合并，另一条连位图一起丢掉。
+	std::vector<Thumb> merged;
+	merged.reserve(g.thumbs.size());
+	g.thumbIndex.clear();
+	for (Thumb& thumb : g.thumbs)
+	{
+		std::wstring key = ThumbIndexKey(thumb.path, thumb.size);
+		auto it = g.thumbIndex.find(key);
+		if (it == g.thumbIndex.end())
+		{
+			g.thumbIndex[key] = merged.size();
+			merged.push_back(thumb);
+			continue;
+		}
+		Thumb& keep = merged[it->second];
+		if (thumb.used >= keep.used)
+		{
+			if (keep.bitmap) DeleteObject(keep.bitmap);
+			keep = thumb;
+		}
+		else if (thumb.bitmap)
+		{
+			DeleteObject(thumb.bitmap);
+		}
+	}
+	g.thumbs = std::move(merged);
 }
 
 void ClearThumbs()
@@ -527,6 +624,7 @@ void ClearThumbs()
 		if (thumb.bitmap) DeleteObject(thumb.bitmap);
 	}
 	g.thumbs.clear();
+	g.thumbIndex.clear();
 	gPending.clear();
 	gFailed.clear();
 }
@@ -537,6 +635,7 @@ void HandleDimensionMessage(LPARAM lParam)
 	if (!result) return;
 
 	gDimensionPending.erase(LowerKey(result->path));
+	gDimensionStart.erase(LowerKey(result->path));
 	if (gDimensionDone.size() > 4096) gDimensionDone.clear();
 	gDimensionDone.insert(LowerKey(result->path));
 
@@ -564,10 +663,22 @@ static void CommitThumbPayload(const ThumbPayload& payload)
 {
 	if (payload.width <= 0 || payload.height <= 0 || payload.pixels.empty()) return;
 
-	if (g.thumbs.size() >= 320)
+	if (g.thumbIndex.size() >= 320)
 	{
-		if (g.thumbs.front().bitmap) DeleteObject(g.thumbs.front().bitmap);
-		g.thumbs.erase(g.thumbs.begin());
+		// 淘汰最久没被画过的那一张（LRU）。swap-erase 保持 O(1)，索引补改一行。
+		size_t victim = 0;
+		for (size_t i = 1; i < g.thumbs.size(); ++i)
+		{
+			if (g.thumbs[i].used < g.thumbs[victim].used) victim = i;
+		}
+		g.thumbIndex.erase(ThumbIndexKey(g.thumbs[victim].path, g.thumbs[victim].size));
+		if (g.thumbs[victim].bitmap) DeleteObject(g.thumbs[victim].bitmap);
+		if (victim != g.thumbs.size() - 1)
+		{
+			g.thumbs[victim] = g.thumbs.back();
+			g.thumbIndex[ThumbIndexKey(g.thumbs[victim].path, g.thumbs[victim].size)] = victim;
+		}
+		g.thumbs.pop_back();
 	}
 
 	BITMAPINFO info{};
@@ -587,19 +698,22 @@ static void CommitThumbPayload(const ThumbPayload& payload)
 	}
 	memcpy(bits, payload.pixels.data(), payload.pixels.size() * sizeof(uint32_t));
 
-	Thumb* existing = FindThumbAny(payload.path, payload.size);
+	auto found = g.thumbIndex.find(ThumbIndexKey(payload.path, payload.size));
+	Thumb* existing = found == g.thumbIndex.end() ? nullptr : &g.thumbs[found->second];
 	if (!existing)
 	{
 		Thumb thumb;
 		thumb.path = payload.path;
 		thumb.size = payload.size;
 		g.thumbs.push_back(thumb);
+		g.thumbIndex[ThumbIndexKey(thumb.path, thumb.size)] = g.thumbs.size() - 1;
 		existing = &g.thumbs.back();
 	}
 	else if (existing->bitmap)
 	{
 		DeleteObject(existing->bitmap);
 	}
+	existing->used = ++gThumbUseTick;
 	existing->bitmap = bitmap;
 	existing->stamp = payload.stamp;
 	existing->iconFallback = payload.iconFallback;
