@@ -32,11 +32,11 @@ cl /nologo /c /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /DUNICODE /D_UNICODE /I src /I
  src\platform\paths.cpp src\platform\settings.cpp src\platform\clock.cpp ^
  src\platform\clipboard.cpp src\platform\qr_image.cpp src\platform\shell_change_notify.cpp src\platform\recycle_bin.cpp ^
  src\filesystem\directory.cpp src\filesystem\folder_size.cpp src\filesystem\icons.cpp src\filesystem\worker.cpp src\filesystem\worker_scan.cpp src\filesystem\worker_thumb.cpp src\filesystem\worker_search.cpp src\filesystem\thumb_cache.cpp src\filesystem\dir_cache.cpp ^
- src\navigation\tabs.cpp src\navigation\history.cpp ^
+ src\navigation\tabs.cpp src\navigation\tree.cpp src\navigation\history.cpp ^
  src\navigation\selection.cpp src\navigation\session.cpp ^
  src\ui\chrome.cpp src\ui\chrome_glyphs.cpp src\ui\title_bar.cpp ^
  src\ui\pane.cpp src\ui\hover_tip.cpp ^
- src\ui\menu_bar.cpp src\ui\toolbar.cpp src\ui\address_bar.cpp src\ui\sidebar.cpp src\ui\status_bar.cpp src\ui\list_layout.cpp src\ui\list_paint.cpp src\ui\list_thumb.cpp ^
+ src\ui\menu_bar.cpp src\ui\toolbar.cpp src\ui\address_bar.cpp src\ui\sidebar.cpp src\ui\sidebar_ops.cpp src\ui\sidebar_input.cpp src\ui\ui_event.cpp src\ui\status_bar.cpp src\ui\list_layout.cpp src\ui\list_paint.cpp src\ui\list_thumb.cpp ^
  src\ui\popup_state.cpp src\ui\popup_dispatch.cpp src\ui\menu_popup.cpp ^
  src\ui\settings_panel.cpp src\ui\author_panel.cpp src\ui\inline_editor.cpp src\ui\inline_layout.cpp ^
 src\ui\confirm_dialog.cpp ^

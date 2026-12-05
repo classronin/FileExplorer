@@ -7,6 +7,7 @@
 #include "filesystem/filesystem.h"
 #include "navigation/navigation.h"
 #include "ui/ui.h"
+#include "ui/ui_event.h"
 #include "ui/popup_state.h"
 #include "shell/drag_source.h"
 
@@ -73,18 +74,16 @@ void HandleMouseMove(HWND hwnd, POINT pt, bool leftDown)
 		return;
 	}
 
-	if (g.sidebarScrollDrag)
+	// 侧栏的移动事件整块交给侧栏处理器（第 170 条）：
+	// 滚动条拖动、标签按下待拖、幽灵框跟随都在 sidebar_input.cpp 里，窗口层只转发。
 	{
-		if (!leftDown)
-		{
-			// 在窗口外抬手，捕获丢了：立刻收尾，别让滑块继续跟着光标跑。
-			EndSidebarScrollDrag();
-			UpdateHover(pt);
-			return;
-		}
-		// 拖动中：滑块顶部直接按光标像素算（Bookmark DragScrollBar 同款）。
-		DragSidebarScroll(pt);
-		return;
+		UiEvent ev;
+		ev.kind = UiEvMouseMove;
+		ev.region = UiRegionSidebar;
+		ev.pt = pt;
+		ev.leftDown = leftDown;
+		ev.hwnd = hwnd;
+		if (UiDispatch(ev)) return;
 	}
 
 	if (g.detailsResizeColumn >= 0)
@@ -140,29 +139,6 @@ void HandleMouseMove(HWND hwnd, POINT pt, bool leftDown)
 			if (GetCapture() == hwnd) ReleaseCapture();
 		}
 		return;
-	}
-
-	if (leftDown && g.pressTab >= 0)
-	{
-		// 幽灵框只在"按住并真的拖了"之后才出现：按住不动、单击都不显示。
-		// 阈值用系统的拖动阈值（SM_CXDRAG/SM_CYDRAG），拿不到再退回 S(4)。
-		if (!g.dragTabActive)
-		{
-			int dx = pt.x - g.pressPoint.x;
-			int dy = pt.y - g.pressPoint.y;
-			if (dx < 0) dx = -dx;
-			if (dy < 0) dy = -dy;
-			int tx = GetSystemMetrics(SM_CXDRAG);
-			int ty = GetSystemMetrics(SM_CYDRAG);
-			if (tx <= 0) tx = S(4);
-			if (ty <= 0) ty = S(4);
-			if (dx >= tx || dy >= ty) BeginTabDrag(hwnd, pt, g.pressTab);
-		}
-		if (g.dragTabActive)
-		{
-			MoveTabDrag(hwnd, pt);
-			return;
-		}
 	}
 
 	if (PanelMouseMove(pt))
@@ -364,28 +340,19 @@ void HandleLeftDown(HWND hwnd, POINT pt)
 		return;
 	}
 
-	// 标签面板滚动条先吃点击，否则会被当成标签行/空白区。
-	if (OverSidebarScrollbar(pt))
+	// 侧栏的按下整块交给侧栏处理器（第 170 条）：滚动条 / 分组头 / 子文件夹 / 展开箭头 /
+	// 标签 / 关闭叉的分支和它们的优先级都在 sidebar_input.cpp 的 SidebarHitAt 里，
+	// 动作在 sidebar_ops.cpp。这里只负责把"哪个区域、按了哪里、Ctrl 有没有按"交出去。
 	{
-		SetCapture(hwnd);
-		BeginSidebarScrollDrag(pt);
-		return;
-	}
-
-	int tab = SidebarTabAt(pt);
-	if (tab >= 0)
-	{
-		if (SidebarCloseAt(pt) == tab)
-		{
-			CloseTab(tab);
-			return;
-		}
-		SwitchTab(tab);
-		g.pressTab = tab;
-		g.pressPoint = pt;
-		SetCapture(hwnd);
-		// 这里只记住按在哪个标签上；幽灵框要等真的拖动了才出现（见 HandleMouseMove）。
-		return;
+		UiEvent ev;
+		ev.kind = UiEvLeftDown;
+		ev.region = UiRegionSidebar;
+		ev.pt = pt;
+		ev.ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+		ev.shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+		ev.leftDown = true;
+		ev.hwnd = hwnd;
+		if (UiDispatch(ev)) return;
 	}
 
 	if (g.focus != FocusNone) BlurEdit();
@@ -475,6 +442,15 @@ void HandleLeftUp(HWND hwnd, POINT pt)
 		InvalidateAll();
 		return;
 	}
+	// 侧栏的模态收尾（滚动条拖动 / 标签按下 / 幽灵框落位）在侧栏处理器里（第 170 条）。
+	{
+		UiEvent ev;
+		ev.kind = UiEvLeftUp;
+		ev.region = UiRegionSidebar;
+		ev.pt = pt;
+		ev.hwnd = hwnd;
+		if (UiDispatch(ev)) return;
+	}
 	if (g.pressToolbar >= 0)
 	{
 		// 抬手时指针还在同一个按钮上才算点击（按在按钮上拖出去松手＝取消）。
@@ -489,13 +465,6 @@ void HandleLeftUp(HWND hwnd, POINT pt)
 			else if (pressed == 1) GoForward();
 			else if (pressed == 2) GoUp();
 		}
-		UpdateHover(pt);
-		return;
-	}
-	if (g.sidebarScrollDrag)
-	{
-		EndSidebarScrollDrag();
-		if (GetCapture() == hwnd) ReleaseCapture();
 		UpdateHover(pt);
 		return;
 	}
@@ -532,8 +501,6 @@ void HandleLeftUp(HWND hwnd, POINT pt)
 		return;
 	}
 
-	if (g.dragTabActive) FinishTabDrag(hwnd);
-	g.pressTab = -1;
 	// 按在已选中的项上、又没拖出去：这一下才算"只选它"（Windows 的抬手收口）。
 	if (g.pressItem >= 0)
 	{
@@ -584,18 +551,15 @@ void HandleRightDown(HWND hwnd, POINT pt)
 		return;
 	}
 
-	int tab = SidebarTabAt(pt);
-	if (tab >= 0)
+	// 侧栏右键整块交给侧栏处理器（第 170 条）：分组头 = 分组菜单，标签行 = 标签菜单，
+	// 其余（滚动条、子文件夹行、空白）= 面板空白菜单。
 	{
-		OpenSidebarMenu(SidebarItemRect(tab), tab);
-		return;
-	}
-	RECT sidebar = SidebarRect();
-	if (InRect(sidebar, pt))
-	{
-		RECT anchor{ pt.x, pt.y, pt.x, pt.y };
-		OpenSidebarMenu(anchor, -1);
-		return;
+		UiEvent ev;
+		ev.kind = UiEvRightUp;
+		ev.region = UiRegionSidebar;
+		ev.pt = pt;
+		ev.hwnd = hwnd;
+		if (UiDispatch(ev)) return;
 	}
 
 	RECT list = ListRect();

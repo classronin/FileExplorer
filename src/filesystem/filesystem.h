@@ -4,6 +4,8 @@
 std::wstring Trim(const std::wstring& value);
 bool PathExists(const std::wstring& path);
 bool IsDirectory(const std::wstring& path);
+// path 是否等于 root 或落在 root 里面（大小写不敏感、按分隔符算边界，"C:\ab" 不算 "C:\a" 的子目录）。
+bool PathIsUnder(const std::wstring& root, const std::wstring& path);
 // 交给 Win32 文件 API 之前过一遍：绝对路径统一加 \\?\ 前缀，长路径才打得开。
 std::wstring ApiPath(const std::wstring& path);
 // ApiPath 的反向操作：输入侧剥掉 \\?\ / \\?\UNC\ / \\.\，界面上不留前缀。

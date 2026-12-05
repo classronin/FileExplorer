@@ -17,10 +17,36 @@ std::wstring AddressPartTarget(int index);
 void OpenAddressMenu(const RECT& anchor);
 void OpenAddressContents(const std::wstring& path, const RECT& anchor);
 RECT SearchRect();
+// 标签面板的一行。三样东西别混：
+//   组头行：!isTab 且 group >= 0
+//   标签行：isTab，depth = 0，path 为空（它自己就是 g.tabs[tab]）
+//   目录行：depth >= 1，path 是完整目录路径，tab 是它属于哪个标签
+// 凡是"屏幕位置"走行号，凡是"这个标签"走 tab，凡是"这个目录"走 path（第 171 条）。
+struct SidebarRowRef
+{
+	int group = -1;
+	int tab = -1;
+	std::wstring path;
+	int depth = 0;
+	bool isTab = false;
+};
+// 行表由 g.tabs / g.tabGroups / g.dirNodes 派生，本身没有状态，缓存一份（第 170/171 条）：
+// 键包含标签数、分组数、每个标签的 group 与根部、每个分组是否折叠、每个目录节点的
+// 展开态与 revision。任何一个变了键就变，绝不返回过期行表。
+const std::vector<SidebarRowRef>& SidebarRows();
+int SidebarRowOfTab(int tabIndex);
+int SidebarRowOfGroup(int groupIndex);
+// 光标压在第几行（行号），没有就是 -1。
+int SidebarRowAt(POINT pt);
 int SidebarTabAt(POINT pt);
+int SidebarGroupAt(POINT pt);
+// 目录行：返回它所属的标签，并把完整路径写进 folder；不是目录行返回 -1。
+int SidebarFolderAt(POINT pt, std::wstring& folder);
 int SidebarCloseAt(POINT pt);
+// 压在展开箭头上：返回行号（标签行/目录行都算），否则 -1。
+int SidebarExpandRowAt(POINT pt);
 int SidebarSlotAt(POINT pt);
-RECT SidebarItemRect(int index);
+RECT SidebarItemRect(int rowIndex);
 void ClampSidebarScroll();
 void ScrollSidebar(int delta);
 void EnsureSidebarVisible(int index);
@@ -128,7 +154,8 @@ bool PanelKeyDown(WPARAM vk);
 bool PanelWheel(int delta);
 
 void OpenViewMenu(const RECT& anchor);
-void OpenSidebarMenu(const RECT& anchor, int tabIndex);
+// groupIndex >= 0 时是按在分组头上的菜单（第 166 条）。
+void OpenSidebarMenu(const RECT& anchor, int tabIndex, int groupIndex = -1);
 void OpenListMenu(const RECT& anchor);
 void OpenDetailsHeaderMenu(const RECT& anchor);
 void OpenBackgroundMenu(const RECT& anchor);
@@ -154,6 +181,7 @@ RECT EditRect();
 void BeginRename(int entryIndex);
 // 标签备注的内联编辑：编辑框落在标签行里，回车提交，Esc 取消（第 154 条）。
 void BeginTabRemark(int index);
+void BeginTabGroupRename(int groupIndex);
 void BeginNewFolder();
 void CommitInline(bool accept);
 // 标签面板里画这一轮的备注输入框（列表那边不画）。

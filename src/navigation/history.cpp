@@ -210,6 +210,42 @@ bool PathLocked()
 	return tab && tab->lockPath;
 }
 
+// 离开一个目录之前，把它的滚动位置与选中项按目录名记下来（第 169 条）。
+// 只记"屏幕上确实是这个目录"的那一份：扫描还没回来时不记，否则等于把上一次的现场抹掉。
+static void SaveDirSnapshot(const std::wstring& path)
+{
+	if (path.empty()) return;
+	if (_wcsicmp(g.path.c_str(), path.c_str()) != 0) return;
+	if (g.scanning && g.entries.empty()) return;
+
+	DirSnapshot snap;
+	snap.path = path;
+	snap.scrollY = g.scrollY;
+	snap.scrollX = g.scrollX;
+	for (int i = 0; i < (int)g.entries.size(); ++i)
+	{
+		if (i == g.lead) snap.lead = g.entries[i].path;
+		if (i < (int)g.sel.size() && g.sel[i]) snap.selected.push_back(g.entries[i].path);
+	}
+	for (DirSnapshot& item : g.dirSnapshots)
+	{
+		if (_wcsicmp(item.path.c_str(), snap.path.c_str()) != 0) continue;
+		item = snap;
+		return;
+	}
+	g.dirSnapshots.push_back(snap);
+	if (g.dirSnapshots.size() > 256) g.dirSnapshots.erase(g.dirSnapshots.begin());
+}
+
+static const DirSnapshot* FindDirSnapshot(const std::wstring& path)
+{
+	for (const DirSnapshot& item : g.dirSnapshots)
+	{
+		if (_wcsicmp(item.path.c_str(), path.c_str()) == 0) return &item;
+	}
+	return nullptr;
+}
+
 bool NavigateTo(const std::wstring& path, bool record, bool force)
 {
 	// 地址栏里显示的是"驱动器"，面包屑/手敲回来都按虚拟目录处理。
@@ -228,6 +264,8 @@ bool NavigateTo(const std::wstring& path, bool record, bool force)
 
 	bool same = _wcsicmp(full.c_str(), g.path.c_str()) == 0;
 	std::wstring previous = g.path;
+	// 这一处要离开了：先把它自己的现场记到它名下，之后再回来就照原样摆回去。
+	if (!same) SaveDirSnapshot(previous);
 	bool selectChild = !same && !previous.empty() &&
 		_wcsicmp(ParentOf(previous).c_str(), full.c_str()) == 0;
 	if (record && !same && !g.path.empty())
@@ -257,7 +295,25 @@ bool NavigateTo(const std::wstring& path, bool record, bool force)
 	if (Tab* tab = CurrentTab())
 	{
 		tab->path = full;
+		// 树根是标签出生时钉住的那一层，导航**永不改动**（第 169/174 条，第 179 条改回）：
+		// 它只描述侧栏那棵树从哪儿展开，点进子目录不会把树挪走，侧栏那一支始终在原处。
+		// 根为空（老会话、没有根的入口）时补一次，但补的是**进这一层之前树显示的那一层**（`previous`），
+		// 不是新路径：拿新路径当根，第一次点子目录就把根钉死在子目录上（第 175 条踩过这个坑）。
+		if (tab->treeRoot.empty())
+			tab->treeRoot = previous.empty() ? (drives ? std::wstring(kDrivesPath) : full) : previous;
+		// 根是虚拟"计算机"页时，一旦进到真实目录，根就换成这一层（第 176 条）：
+		// 虚拟根没有子目录可展开，留着只会让这一行既没有箭头、下面也永远是空的。
+		else if (IsDrivesPath(tab->treeRoot) && !drives)
+			tab->treeRoot = full;
+		// 视图走出了这棵树（上移到根的上一级、跳到别的分支）：根跟过去（第 181 条）。
+		// 不跟的话，标签那个 `>` 指着的是一个和当前视图无关的目录，点下去像死按钮。
+		else if (!drives && !IsDrivesPath(tab->treeRoot) && !PathIsUnder(tab->treeRoot, full))
+			tab->treeRoot = full;
+		// 标签名永远来自当前视图路径（第 173 条）：`Tab::name = LeafLabel(Tab::path)`。
+		// 不再有"名字停在某一层"的状态，也就不存在退回后名字不刷新：名字和路径是同一次赋值的两个视图。
 		tab->name = drives ? std::wstring(kDrivesLabel) : LeafLabel(full);
+		// 重新生根以后，旧根下面的节点可能没人引用了：顺手清掉（第 171 条）。
+		PruneDirNodes();
 		tab->view = g.view;
 		// 进了新目录，这个标签的搜索就作废了；不清的话切走再切回来会把旧词套到新目录上。
 		tab->filter.clear();
@@ -284,6 +340,15 @@ bool NavigateTo(const std::wstring& path, bool record, bool force)
 	g.restoreAnchor.clear();
 	g.restoreScrollY = -1;
 	g.restoreScrollX = 0;
+	// 这个目录以前留下过现场就照原样摆回去（第 169 条）：滚动位置、选中项、焦点项。
+	// 没有记录时保持上面这些"归零"的值，等于从顶部、不选中开始。
+	if (const DirSnapshot* snap = FindDirSnapshot(full))
+	{
+		g.restoreSel = snap->selected;
+		g.restoreLead = snap->lead;
+		g.restoreScrollY = snap->scrollY;
+		g.restoreScrollX = snap->scrollX;
+	}
 	g.status.clear();
 	// 窗口标题固定（kAppTitle），导航时不再 SetWindowText：那一下会让系统重画
 	// 标题栏和任务栏按钮文字，纯属白费 CPU；路径由地址栏负责显示。

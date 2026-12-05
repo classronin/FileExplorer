@@ -15,6 +15,7 @@ bool UpdateHover(POINT pt)
 	int oldAddressPart = g.hoverAddressPart;
 	int oldTab = g.hoverTab;
 	int oldTabClose = g.hoverTabClose;
+	int oldGroup = g.hoverGroup;
 	int oldItem = g.hoverItem;
 	bool oldScrollbar = g.hoverScrollbar;
 	bool oldHScrollbar = g.hoverHScrollbar;
@@ -35,6 +36,7 @@ bool UpdateHover(POINT pt)
 	int tab = SidebarTabAt(pt);
 	g.hoverTab = tab;
 	g.hoverTabClose = SidebarCloseAt(pt);
+	g.hoverGroup = SidebarGroupAt(pt);
 	// 滚动条那块板子自己就是一块热区：只用来点亮滑块，不参与任何滚动。
 	g.hoverSidebarScroll = OverSidebarScrollbar(pt);
 
@@ -61,6 +63,7 @@ bool UpdateHover(POINT pt)
 		oldAddressPart != g.hoverAddressPart ||
 		oldTab != g.hoverTab ||
 		oldTabClose != g.hoverTabClose ||
+		oldGroup != g.hoverGroup ||
 		oldItem != g.hoverItem ||
 		oldScrollbar != g.hoverScrollbar ||
 		oldHScrollbar != g.hoverHScrollbar ||
@@ -92,6 +95,7 @@ bool UpdateHover(POINT pt)
 		oldAddressPart == g.hoverAddressPart &&
 		oldTab == g.hoverTab &&
 		oldTabClose == g.hoverTabClose &&
+		oldGroup == g.hoverGroup &&
 		oldSplitter == g.hoverSplitter &&
 		oldSidebarScroll == g.hoverSidebarScroll;
 	if (listOnly)
@@ -131,6 +135,7 @@ void ClearHover()
 	g.hoverAddressPart = -1;
 	g.hoverTab = -1;
 	g.hoverTabClose = -1;
+	g.hoverGroup = -1;
 	g.hoverItem = -1;
 	g.hoverScrollbar = false;
 	g.hoverHScrollbar = false;

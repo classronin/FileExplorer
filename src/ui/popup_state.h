@@ -30,6 +30,8 @@ struct PanelState
 	int hover = -1;
 	int source = 0;
 	int tabIndex = -1;
+	// 按在分组头上时的分组下标（第 166 条）；不是分组菜单时为 -1。
+	int groupIndex = -1;
 	int hoverRow = -1;
 	int hoverControl = 0;
 	std::vector<Entry> addressEntries;

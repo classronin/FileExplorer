@@ -27,6 +27,36 @@ void RefreshIcons();
 // 标签显示成 "<备注> <文件夹名>"（如 "桌面 Desktop"），第 164 条。
 void AddTab(const std::wstring& path, bool select, const std::wstring& remark = std::wstring());
 void CloseTab(int index);
+// 标签分组（第 166 条）：组头只是面板里的一行，没有路径，永远不成为当前标签。
+// 新建分组：用 sourceTab 建一个组（-1 用当前标签），先把该标签收进组，随即进组名编辑。
+int CreateTabGroup(int sourceTab);
+void ToggleTabGroup(int groupIndex);
+// 组里还有标签就拒绝关闭，状态栏只说一句"分组下有标签，无法关闭"（用户定的文案，不做确认）。
+void CloseTabGroup(int groupIndex);
+void MoveTabToGroup(int tabIndex, int groupIndex);
+// 标签左边的展开箭头（第 167 条）：展开时扫一层子目录，收起时清掉。驱动器页没有这个箭头。
+void ToggleTabExpanded(int tabIndex);
+
+// ---- 目录树（第 171 条）----------------------------------------------------
+// 一个路径一份节点，挂在 g.dirNodes 上，跨标签共享。标签只钉根目录。
+DirNode* FindDirNode(const std::wstring& path);
+// 枚举一层直接子目录（只留目录，按名字排，上限 200），并给每个子目录探测"有没有下一层"。
+// 点击展开时的同步扫描，和地址栏下拉同一个做法。
+void LoadDirNode(const std::wstring& path);
+// 展开 / 收起一个目录节点。第一次展开时才枚举。
+void ToggleDirOpen(const std::wstring& path);
+// 直接设展开态（读会话时用，不做"切换"）。
+void SetDirOpen(const std::wstring& path, bool open);
+// 这一行画不画箭头：只按"这一层确实有子目录"给（第 173 条：空目录不能画箭头）。
+bool DirExpandable(const std::wstring& path);
+// 只问一次"这层有没有子目录"并记进节点：行表拼装前对每个标签的根目录调一次。
+void EnsureDirProbed(const std::wstring& path);
+// 目录没了：它和它下面所有子孙节点的数据一起清掉（第 171 条：目录删除，数据清除）。
+void EraseDirSubtree(const std::wstring& path);
+// 清掉没有任何标签再引用的节点（关标签、标签重新生根之后调）。
+void PruneDirNodes();
+// 把某个根下面"开着的"目录按层序收集出来（会话写 open= 用）。
+void CollectOpenDirs(const std::wstring& root, std::vector<std::wstring>& out);
 void SwitchTab(int index);
 void SeedTabs();
 void PruneMissingTabs();

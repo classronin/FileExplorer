@@ -87,6 +87,19 @@ bool IsDirectory(const std::wstring& path)
 	return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
 
+bool PathIsUnder(const std::wstring& root, const std::wstring& path)
+{
+	if (root.empty() || path.empty()) return false;
+	const size_t n = root.size();
+	if (path.size() < n) return false;
+	if (_wcsnicmp(path.c_str(), root.c_str(), n) != 0) return false;
+	if (path.size() == n) return true;
+	// 前缀相同还要看边界："C:\a" 是 "C:\ab" 的前缀，但不是它的父目录。
+	const wchar_t boundary = root.back();
+	if (boundary == L'\\' || boundary == L'/') return true;
+	return path[n] == L'\\' || path[n] == L'/';
+}
+
 std::wstring JoinPath(const std::wstring& dir, const std::wstring& name)
 {
 	if (dir.empty()) return name;

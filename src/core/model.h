@@ -18,6 +18,7 @@
 #include <commoncontrols.h>
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -128,6 +129,13 @@ enum Command
 	CmdOpenKnownFolder,
 	// 图片右键"设置为桌面背景"（第 165 条）。
 	CmdSetWallpaper,
+	// 标签右键的分组四条（第 166 条）：新建分组 / 重命名分组 / 关闭分组 / 移入分组 > / 移出分组。
+	// 分组不是标签：它没有路径，只占标签面板的一行，永远不成为当前标签。
+	CmdNewGroup,
+	CmdRenameGroup,
+	CmdCloseGroup,
+	CmdMoveToGroup,
+	CmdUngroupTab,
 	CmdProperties,
 	CmdFolderProps,
 	CmdSelectAll,
@@ -193,10 +201,52 @@ struct HistoryEntry
 	int scrollX = 0;
 };
 
+// 标签分组（第 166 条）：一行组头 + 它下面的标签。组本身没有路径、没有视图，
+// 只提供名字与折叠状态；组里没有标签时才能关闭（关闭时只提示，不做确认）。
+struct TabGroup
+{
+	// 稳定 ID（第 171 条）：分组下标会随新建/删除/排序变动，名字、会话要按 ID 记，
+	// 否则拖动一次就等于换了分组。
+	unsigned long long id = 0;
+	std::wstring name;
+	bool collapsed = false;
+};
+
+// 目录树节点（第 171 条）：一个路径一份，挂在 App 上而不是标签上。
+// 理由：两个标签可以钉在同一个根目录，展开状态必须共享，不能各存一份。
+struct DirNode
+{
+	std::vector<std::wstring> children;   // 直接子目录（完整路径，按名字排）
+	bool loaded = false;                  // children 是否已经枚举过
+	bool open = false;                    // 是否展开
+	bool probed = false;                  // hasChildren 是否探测过
+	bool hasChildren = false;             // 有没有子目录：决定这一行画不画箭头
+	unsigned revision = 0;                // 每次枚举 +1，行表缓存键用它，改名也能察觉
+};
+
+// 路径键大小写不敏感（Windows 同一个目录写成 `C:\A` 和 `c:\a` 是一回事）。
+struct DirNodeLess
+{
+	bool operator()(const std::wstring& left, const std::wstring& right) const
+	{
+		return _wcsicmp(left.c_str(), right.c_str()) < 0;
+	}
+};
+
 struct Tab
 {
+	// 稳定 ID（第 171 条）：备注、会话恢复都按 ID 认这个标签，不按下标。
+	unsigned long long id = 0;
 	std::wstring path;
 	std::wstring name;
+	// 所属分组（g.tabGroups 的下标）；-1 = 顶层。组内标签在面板里缩进一行。
+	int group = -1;
+	// treeRoot = 这个标签钉住的根目录（第 169 条，模型 B）：标签名、侧栏那棵树都挂在它上面。
+	// tab.path 是"当前显示目录"：进到根目录里面只换 path，名字与树都不动；
+	// "上移"走到根的祖先也只换 path（第 171 条手测修正：重新生根会让标签名变成父目录路径，
+	// 退回原来目录时名字就停在父目录上）；只有跳到与根无关的地方才重新生根、改名。
+	// 树本身（哪些目录展开、每层有哪些子目录）不在这里，在 App::dirNodes（第 171 条）。
+	std::wstring treeRoot;
 	// 标签备注（第 154 条）：给这个标签起的说明字，画在标签名前面。
 	// 它只属于标签，不改文件夹名，换目录时也不跟着走（NavigateTo 会清掉）。
 	std::wstring remark;
@@ -240,6 +290,17 @@ struct Thumb{
 	// 最近一次被画到的时间刻度。淘汰时挑最小的那张（LRU），
 	// 不再按"先进先出"：翻过 320 项再翻回来，FIFO 会全部重新抽（第 151 条）。
 	ULONGLONG used = 0;
+};
+
+// 目录快照（第 169 条）：一个目录离开时记住自己的滚动位置与选中项，回来时照原样摆回去。
+// 只有内存里这一份，不落盘；超过容量按先进先出丢最老的。
+struct DirSnapshot
+{
+	std::wstring path;
+	int scrollY = 0;
+	int scrollX = 0;
+	std::wstring lead;
+	std::vector<std::wstring> selected;
 };
 
 struct App
@@ -312,7 +373,11 @@ struct App
 	std::vector<int> iconRowHeights;
 	std::vector<int> iconRowTops;
 
+	// 标签钉住的根目录 → 当前显示目录，这套"目录快照"（第 169 条）。
+	std::vector<DirSnapshot> dirSnapshots;
 	std::vector<Tab> tabs;
+	// 标签分组（第 166 条）：组头的顺序就是显示顺序；组内标签在面板里缩进一行。
+	std::vector<TabGroup> tabGroups;
 	int tab = -1;
 	std::wstring path;
 	std::wstring selectAfterScan;
@@ -385,6 +450,8 @@ struct App
 	bool inlineNewFolder = false;
 	// 这一轮内联编辑框编辑的是标签备注，不是文件/文件夹名（第 154 条）。
 	bool inlineTabRemark = false;
+	// 这一轮编辑的是分组名（第 166 条），inlineTarget 是 g.tabGroups 的下标。
+	bool inlineTabGroup = false;
 	std::wstring inlineText;
 	int inlineCaret = 0;
 	int inlineAnchor = 0;
@@ -398,8 +465,13 @@ struct App
 	int hoverToolbar = -1;
 	int pressToolbar = -1;       // 工具栏上已按下、等抬手的按钮；抬手时才真正执行
 	int hoverAddressPart = -1;
+	// 目录树（第 171 条）：按路径存，跨标签共享。标签只钉根目录，树的展开状态在这里。
+	std::map<std::wstring, DirNode, DirNodeLess> dirNodes;
+	unsigned long long nextTabId = 1;
+	unsigned long long nextGroupId = 1;
 	int hoverTab = -1;
 	int hoverTabClose = -1;
+	int hoverGroup = -1;          // 光标压在哪个分组头上（只影响组头底色）
 	int sidebarScroll = 0;
 	// 标签面板滚动条的拖动状态（参考 E:\GitHub\C\Bookmark 的 DragScrollBar）：
 	// 拖动期间滑块顶部用**像素**位置做准（sidebarScrollThumbY），滚动量由它反算，

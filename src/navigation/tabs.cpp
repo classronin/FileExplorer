@@ -125,7 +125,11 @@ void AddTab(const std::wstring& path, bool select, const std::wstring& remark)
 		return;
 	}
 	Tab tab;
+	tab.id = g.nextTabId++;
 	tab.path = full;
+	// 新标签出生就钉在自己的目录上（第 171 条手测修正）：treeRoot 留空的话，
+	// 第一次导航前记下的历史条目带的是空根，后退回来就没法把标签名一起退回。
+	tab.treeRoot = full;
 	tab.name = LeafLabel(full);
 	tab.view = g.view;
 	g.tabs.push_back(tab);
@@ -151,6 +155,8 @@ void CloseTab(int index)
 	if (g.tabs.size() <= 1) return;
 
 	g.tabs.erase(g.tabs.begin() + index);
+	// 关掉的标签不再引用它的树：没人引用的节点一起清（第 171 条）。
+	PruneDirNodes();
 	if (g.tab > index) g.tab -= 1;
 	else if (g.tab == index) g.tab = std::min(index, (int)g.tabs.size() - 1);
 	if (g.tab < 0) g.tab = 0;
@@ -160,6 +166,80 @@ void CloseTab(int index)
 	// 标签少了一个：滚动量可能越界，收一下（滚动条画在标签面板里，会自己消失）。
 	ClampSidebarScroll();
 	if (g.hwnd) InvalidateAll();
+}
+
+// ---------------------------------------------------------------------------
+//  标签分组（第 166 条）
+// ---------------------------------------------------------------------------
+
+int CreateTabGroup(int sourceTab)
+{
+	if (sourceTab < 0 || sourceTab >= (int)g.tabs.size()) sourceTab = g.tab;
+	TabGroup group;
+	group.id = g.nextGroupId++;
+	group.name = (sourceTab >= 0 && sourceTab < (int)g.tabs.size()) ? g.tabs[sourceTab].name : L"分组";
+	g.tabGroups.push_back(group);
+	const int index = (int)g.tabGroups.size() - 1;
+	if (sourceTab >= 0 && sourceTab < (int)g.tabs.size()) g.tabs[sourceTab].group = index;
+	SaveSession();
+	if (g.hwnd) InvalidateAll();
+	// 建完直接进组名编辑：默认名就是标签名，十有八九要改（"视频 Videos" 这类）。
+	BeginTabGroupRename(index);
+	return index;
+}
+
+void ToggleTabGroup(int groupIndex)
+{
+	if (groupIndex < 0 || groupIndex >= (int)g.tabGroups.size()) return;
+	g.tabGroups[groupIndex].collapsed = !g.tabGroups[groupIndex].collapsed;
+	ClampSidebarScroll();
+	SaveSession();
+	if (g.hwnd) InvalidateAll();
+}
+
+void CloseTabGroup(int groupIndex)
+{
+	if (groupIndex < 0 || groupIndex >= (int)g.tabGroups.size()) return;
+	for (const Tab& tab : g.tabs)
+	{
+		if (tab.group != groupIndex) continue;
+		// 用户定的：只提示这一句，不做二次确认、不自动关标签。
+		SetStatus(L"分组下有标签，无法关闭", true);
+		return;
+	}
+	g.tabGroups.erase(g.tabGroups.begin() + groupIndex);
+	for (Tab& tab : g.tabs)
+	{
+		if (tab.group > groupIndex) tab.group -= 1;
+		else if (tab.group == groupIndex) tab.group = -1;   // 理论上到不了：上面已经拦住
+	}
+	ClampSidebarScroll();
+	SaveSession();
+	if (g.hwnd) InvalidateAll();
+}
+
+void MoveTabToGroup(int tabIndex, int groupIndex)
+{
+	if (tabIndex < 0 || tabIndex >= (int)g.tabs.size()) return;
+	if (groupIndex < -1 || groupIndex >= (int)g.tabGroups.size()) return;
+	g.tabs[tabIndex].group = groupIndex;
+	SaveSession();
+	if (g.hwnd) InvalidateAll();
+}
+
+void ToggleTabExpanded(int tabIndex)
+{
+	if (tabIndex < 0 || tabIndex >= (int)g.tabs.size()) return;
+	Tab& tab = g.tabs[tabIndex];
+	// 展开/收起的是"钉住的根目录"这个节点，不是当前显示目录（第 169 条 + 第 171 条）。
+	// 判据必须和侧栏行表用同一个根（sidebar.cpp addTab），否则虚拟根上会出现"点了没反应"的箭头（第 176 条）。
+	std::wstring root = tab.treeRoot.empty() ? tab.path : tab.treeRoot;
+	if (IsDrivesPath(root)) return;
+	// 收起不清 treeRoot：根是钉住的，不是"这次展开的产物"。
+	tab.treeRoot = root;
+	// 空目录的 `>` 常驻但点了不动（第 178 条）：没有下一层就别把开合态翻成 `∨`。
+	if (!DirExpandable(root)) return;
+	ToggleDirOpen(root);
 }
 
 // 新建标签（Ctrl+T / 菜单"新建标签"）的落点：驱动器。
@@ -172,11 +252,15 @@ std::wstring DefaultTabPath()
 void SeedTabs()
 {
 	g.tabs.clear();
+	// 没有会话可恢复时不能留下上一次残留的组头（第 166 条）。
+	g.tabGroups.clear();
 	g.tab = -1;
 
 	// 首次启动（没有会话文件）打开"驱动器"；用过之后靠会话恢复上次目录。
 	Tab drives;
+	drives.id = g.nextTabId++;
 	drives.path = kDrivesPath;
+	drives.treeRoot = kDrivesPath;
 	drives.name = kDrivesLabel;
 	// 驱动器页的排版由 DrivesView 自己接管，但视图值仍按进入驱动器时的约定走，
 	// 免得标签/会话里存的是"列表"、下次恢复时和别处的状态不一致。

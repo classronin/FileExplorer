@@ -241,8 +241,9 @@ static void DrawInlineSingle(HDC dc)
 void DrawInline(HDC dc)
 {
 	if (!g.inlineOpen) return;
-	// 标签备注的输入框画在标签面板里（DrawSidebar → DrawTabRemark），不进列表绘制。
-	if (g.inlineTabRemark) return;
+	// 标签备注、分组名的输入框画在标签面板里（DrawSidebar → DrawTabRemark），
+	// 不进列表绘制：列表 Pane 是另一个子窗口，画在这边会被裁掉（第 167 条修）。
+	if (g.inlineTabRemark || g.inlineTabGroup) return;
 	if (InlineMultiline())
 	{
 		DrawInlineMultiline(dc);
@@ -253,7 +254,9 @@ void DrawInline(HDC dc)
 
 void DrawTabRemark(HDC dc)
 {
-	if (!g.inlineOpen || !g.inlineTabRemark) return;
+	// 一个函数画两种行内编辑：标签备注（第 154 条）与分组名（第 166 条）。
+	// 两者都在侧栏里，位置由 g.inlineRect 决定，绘制代码完全一样。
+	if (!g.inlineOpen || !(g.inlineTabRemark || g.inlineTabGroup)) return;
 	DrawInlineSingle(dc);
 }
 static std::wstring* EditBuffer()
@@ -368,9 +371,10 @@ static void AfterTextEdit()
 		g.scrollY = 0;
 		RequestVisibleThumbs();
 	}
-	// 标签备注的框是按标签行算好的，不能被列表那套宽高适配挪走（第 154 条）。
-	if (g.focus == FocusInline && !g.inlineTabRemark) FitInlineWidth();
-	if (g.focus == FocusInline && !g.inlineTabRemark) FitInlineHeight();
+	// 标签备注/分组名的框是按标签行算好的，不能被列表那套宽高适配挪走（第 154、166 条）。
+	// 以前这里只挡了 inlineTabRemark，分组名编辑一打字就被 FitInline* 挪到列表那边去。
+	if (g.focus == FocusInline && !g.inlineTabRemark && !g.inlineTabGroup) FitInlineWidth();
+	if (g.focus == FocusInline && !g.inlineTabRemark && !g.inlineTabGroup) FitInlineHeight();
 	if (g.hwnd) InvalidateAll();
 }
 
@@ -594,7 +598,7 @@ bool EditKeyDown(WPARAM vk, bool ctrl, bool shift)
 	int* anchor = EditAnchorPtr();
 	if (!buffer || !caret || !anchor) return false;
 
-	if (vk == VK_F2 && g.focus == FocusInline && !g.inlineTabRemark)
+	if (vk == VK_F2 && g.focus == FocusInline && !g.inlineTabRemark && !g.inlineTabGroup)
 	{
 		EditSelectAll();
 		return true;
@@ -863,6 +867,9 @@ void BeginRename(int entryIndex)
 
 	g.inlineOpen = true;
 	g.inlineNewFolder = false;
+	// 改名走的是文件名这条路：备注/分组名的标记必须清掉，否则提交时会写错对象。
+	g.inlineTabRemark = false;
+	g.inlineTabGroup = false;
 	g.inlineTarget = entryIndex;
 	g.inlineText = g.entries[entryIndex].name;
 	g.inlineCaret = (int)g.inlineText.size();
@@ -887,7 +894,9 @@ void BeginTabRemark(int index)
 {
 	if (index < 0 || index >= (int)g.tabs.size()) return;
 	if (g.inlineOpen) CommitInline(true);
-	RECT box = SidebarItemRect(index);
+	const int row = SidebarRowOfTab(index);
+	if (row < 0) return;   // 组被折叠起来：这一行根本不在屏幕上
+	RECT box = SidebarItemRect(row);
 	int left = box.left + S(8);
 	int right = box.right - S(28);
 	if (right - left < S(80)) right = left + S(80);
@@ -896,10 +905,40 @@ void BeginTabRemark(int index)
 	g.inlineOpen = true;
 	g.inlineNewFolder = false;
 	g.inlineTabRemark = true;
+	g.inlineTabGroup = false;
 	g.inlineTarget = index;
 	g.inlineText = g.tabs[index].remark;
 	g.inlineCaret = (int)g.inlineText.size();
 	// 有备注时整段选中：直接打字就是替换，退格一次就清空。
+	g.inlineAnchor = 0;
+	g.focus = FocusInline;
+	g.caretOn = true;
+	g.composition.clear();
+	SyncCaretTimer();
+	UpdateImePosition();
+	if (g.hwnd) InvalidateAll();
+}
+
+// 分组名编辑（第 166 条）：和标签备注共用同一个内联框，只是提交时写进 g.tabGroups。
+void BeginTabGroupRename(int groupIndex)
+{
+	if (groupIndex < 0 || groupIndex >= (int)g.tabGroups.size()) return;
+	if (g.inlineOpen) CommitInline(true);
+	const int row = SidebarRowOfGroup(groupIndex);
+	if (row < 0) return;   // 组被折叠/关掉了：没有可编辑的那一行
+	RECT box = SidebarItemRect(row);
+	int left = box.left + S(26);
+	int right = box.right - S(8);
+	if (right - left < S(80)) right = left + S(80);
+	g.inlineRect = RECT{ left, box.top + S(3), right, box.bottom - S(3) };
+	g.inlineAnchorX = 0;
+	g.inlineOpen = true;
+	g.inlineNewFolder = false;
+	g.inlineTabRemark = false;
+	g.inlineTabGroup = true;
+	g.inlineTarget = groupIndex;
+	g.inlineText = g.tabGroups[groupIndex].name;
+	g.inlineCaret = (int)g.inlineText.size();
 	g.inlineAnchor = 0;
 	g.focus = FocusInline;
 	g.caretOn = true;
@@ -949,12 +988,14 @@ void CommitInline(bool accept)
 {
 	if (!g.inlineOpen) return;
 	const bool tabRemark = g.inlineTabRemark;
+	const bool groupRename = g.inlineTabGroup;
 	std::wstring text = Trim(g.inlineText);
 	int target = g.inlineTarget;
 
 	g.inlineOpen = false;
 	g.inlineNewFolder = false;
 	g.inlineTabRemark = false;
+	g.inlineTabGroup = false;
 	g.inlineTarget = -1;
 	g.inlineText.clear();
 	g.inlineCaret = 0;
@@ -964,6 +1005,17 @@ void CommitInline(bool accept)
 	g.composition.clear();
 	SyncCaretTimer();
 
+	// 分组名：空串不收（组名不能是空的），保留原名。
+	if (groupRename)
+	{
+		if (accept && !text.empty() && target >= 0 && target < (int)g.tabGroups.size())
+		{
+			g.tabGroups[target].name = text;
+			SaveSession();
+		}
+		if (g.hwnd) InvalidateAll();
+		return;
+	}
 	// 标签备注：空串就是"清掉备注"，不碰文件夹名（第 154 条）。
 	if (tabRemark)
 	{

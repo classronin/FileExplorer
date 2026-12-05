@@ -6,6 +6,7 @@
 #include "filesystem/filesystem.h"
 #include "navigation/navigation.h"
 #include "ui/ui.h"
+#include "ui/ui_event.h"
 #include "ui/pane.h"
 #include "ui/chrome_parts.h"
 #include "ui/popup_state.h"
@@ -529,14 +530,15 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
 			PanelWheel(delta);
 			return 0;
 		}
-		RECT sidebar = SidebarRect();
-		if (InRect(sidebar, pt))
+		// 侧栏的滚轮交给侧栏处理器（第 170 条），窗口层只翻译事件。
 		{
-			// 按像素走：`delta / WHEEL_DELTA` 是整数除法，±60 这类半格会被吞成 0，
-			// 精密触控板一格一格推就会"完全不动"。先用乘法再用 MulDiv。
-			ScrollSidebar(-MulDiv(delta, TabRowH(), WHEEL_DELTA));
-			UpdateHover(pt);
-			return 0;
+			UiEvent ev;
+			ev.kind = UiEvWheel;
+			ev.region = UiRegionSidebar;
+			ev.pt = pt;
+			ev.wheelDelta = delta;
+			ev.hwnd = hwnd;
+			if (UiDispatch(ev)) return 0;
 		}
 		RECT list = ListRect();
 		if (InRect(list, pt))

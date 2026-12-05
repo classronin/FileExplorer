@@ -7,20 +7,173 @@
 #include "filesystem/filesystem.h"
 
 #include <algorithm>
+#include <functional>
 #include <cstdio>
 
-RECT SidebarItemRect(int index)
+// 面板行表（第 166 / 171 条）：
+//   组头 → 未折叠组里的标签（每个标签下面挂着它自己的目录树）→ 顶层标签。
+// 屏幕行（行号）、标签下标（g.tabs）、目录路径（g.dirNodes）三者不混。
+// 行表是这三者的纯派生结果，按"影响行数与顺序的量"缓存；绘制、命中、拖动、滚动读同一份。
+namespace
+{
+std::vector<SidebarRowRef> s_rows;
+size_t s_rowsKey = 0;
+bool s_rowsValid = false;
+
+size_t SidebarRowsKey()
+{
+	// 简易混合（FNV 型），只求"变了就变"，不求抗碰撞。
+	size_t key = 1469598103934665603ull;
+	auto mix = [&key](size_t value)
+	{
+		key ^= value;
+		key *= 1099511628211ull;
+	};
+	mix(g.tabs.size());
+	mix(g.tabGroups.size());
+	for (const TabGroup& group : g.tabGroups) mix(group.collapsed ? 1u : 2u);
+	for (const Tab& tab : g.tabs)
+	{
+		mix((size_t)(tab.group + 2));
+		mix(std::hash<std::wstring>{}(tab.treeRoot));
+	}
+	// 树节点的展开态与内容版本（第 171 条）：多一层就多一批行，键必须跟着变。
+	for (const auto& pair : g.dirNodes)
+	{
+		mix(std::hash<std::wstring>{}(pair.first));
+		mix(pair.second.open ? 3u : 5u);
+		mix((size_t)pair.second.revision);
+	}
+	return key;
+}
+
+// 把某个目录下面的行按层展开写进行表（递归，深度受 tree.cpp 的上限约束）。
+void AppendDirRows(int tab, const std::wstring& dir, int depth)
+{
+	if (tab < 0 || tab >= (int)g.tabs.size() || depth > 64) return;
+	DirNode* node = FindDirNode(dir);
+	if (!node || !node->open) return;
+	for (const std::wstring& child : node->children)
+	{
+		SidebarRowRef row;
+		row.group = g.tabs[tab].group;
+		row.tab = tab;
+		row.path = child;
+		row.depth = depth;
+		s_rows.push_back(row);
+		AppendDirRows(tab, child, depth + 1);
+	}
+}
+}
+
+const std::vector<SidebarRowRef>& SidebarRows()
+{
+	const size_t key = SidebarRowsKey();
+	if (s_rowsValid && key == s_rowsKey) return s_rows;
+	s_rowsValid = true;
+	s_rowsKey = key;
+
+	std::vector<SidebarRowRef>& rows = s_rows;
+	rows.clear();
+	auto addTab = [&rows](int index)
+	{
+		SidebarRowRef row;
+		row.group = g.tabs[index].group;
+		row.tab = index;
+		row.isTab = true;
+		rows.push_back(row);
+		// 树根是钉住的那个目录（第 169 条）：进到子目录里，树还是从根展开的那一棵。
+		const std::wstring& root = g.tabs[index].treeRoot.empty() ? g.tabs[index].path : g.tabs[index].treeRoot;
+		if (!IsDrivesPath(root))
+		{
+			// 拼行表时先问一句"根目录这层有没有子目录"（一次 FindFirstFileExW，结果缓存进节点）：
+			// 箭头只在真有下一层时才画，空目录不出现假箭头（第 173 条）。
+			EnsureDirProbed(root);
+			AppendDirRows(index, root, 1);
+		}
+	};
+	for (int gi = 0; gi < (int)g.tabGroups.size(); ++gi)
+	{
+		SidebarRowRef header;
+		header.group = gi;
+		rows.push_back(header);
+		if (g.tabGroups[gi].collapsed) continue;
+		for (int i = 0; i < (int)g.tabs.size(); ++i)
+		{
+			if (g.tabs[i].group != gi) continue;
+			addTab(i);
+		}
+	}
+	for (int i = 0; i < (int)g.tabs.size(); ++i)
+	{
+		const int group = g.tabs[i].group;
+		if (group >= 0 && group < (int)g.tabGroups.size()) continue;   // 已在组里
+		addTab(i);
+	}
+	return rows;
+}
+
+int SidebarRowOfTab(int tabIndex)
+{
+	const std::vector<SidebarRowRef>& rows = SidebarRows();
+	for (int r = 0; r < (int)rows.size(); ++r)
+	{
+		if (rows[r].isTab && rows[r].tab == tabIndex) return r;
+	}
+	return -1;
+}
+
+int SidebarRowOfGroup(int groupIndex)
+{
+	const std::vector<SidebarRowRef>& rows = SidebarRows();
+	for (int r = 0; r < (int)rows.size(); ++r)
+	{
+		if (!rows[r].isTab && rows[r].path.empty() && rows[r].group == groupIndex) return r;
+	}
+	return -1;
+}
+
+// 一行多高：现在所有行等高（标签行两行文字的方案已撤掉，见 172.5）。
+// 几何仍按"逐行累加"算，将来某类行再想变高不用重写 SidebarItemRect / RowAt / SlotAt。
+static int SidebarRowH(const SidebarRowRef& row)
+{
+	(void)row;
+	return TabRowH();
+}
+
+RECT SidebarItemRect(int rowIndex)
 {
 	RECT sidebar = SidebarRect();
 	// 滚动条是面板右缘一块 22px 的实心底板（Bookmark 同款），标签行让出这块宽度。
 	int gutter = SidebarScrollVisible() ? SidebarScrollWidth() : 0;
-	int top = sidebar.top + S(8) + index * TabRowH() - g.sidebarScroll;
-	return RECT{ sidebar.left + S(6), top, sidebar.right - S(6) - gutter, top + TabRowH() };
+	const std::vector<SidebarRowRef>& rows = SidebarRows();
+	if (rows.empty()) return RECT{ sidebar.left + S(6), sidebar.top + S(8), sidebar.right - S(6) - gutter,
+		sidebar.top + S(8) };
+	if (rowIndex < 0) rowIndex = 0;
+	if (rowIndex >= (int)rows.size()) rowIndex = (int)rows.size() - 1;
+	int top = sidebar.top + S(8) - g.sidebarScroll;
+	for (int i = 0; i < rowIndex; ++i) top += SidebarRowH(rows[i]);
+	return RECT{ sidebar.left + S(6), top, sidebar.right - S(6) - gutter, top + SidebarRowH(rows[rowIndex]) };
+}
+
+// 第 slot 条行的上沿（客户区 y）。拖动插入线按它画（第 172 条：不等高）。
+static int SidebarSlotTop(int slot)
+{
+	RECT sidebar = SidebarRect();
+	const std::vector<SidebarRowRef>& rows = SidebarRows();
+	if (slot < 0) slot = 0;
+	if (slot > (int)rows.size()) slot = (int)rows.size();
+	int top = sidebar.top + S(8) - g.sidebarScroll;
+	for (int i = 0; i < slot; ++i) top += SidebarRowH(rows[i]);
+	return top;
 }
 
 static int SidebarContentH()
 {
-	return S(8) + (int)g.tabs.size() * TabRowH() + S(8);
+	const std::vector<SidebarRowRef>& rows = SidebarRows();
+	int total = S(8) + S(8);
+	for (const SidebarRowRef& row : rows) total += SidebarRowH(row);
+	return total;
 }
 
 int SidebarScrollWidth()
@@ -149,39 +302,131 @@ void ScrollSidebar(int delta)
 	}
 }
 
-void EnsureSidebarVisible(int index)
+void EnsureSidebarVisible(int tabIndex)
 {
-	if (index < 0 || index >= (int)g.tabs.size()) return;
+	if (tabIndex < 0 || tabIndex >= (int)g.tabs.size()) return;
+	const int index = SidebarRowOfTab(tabIndex);
+	if (index < 0) return;   // 折叠的组里：自己不滚，等展开再看
 	RECT sidebar = SidebarRect();
 	int viewport = sidebar.bottom - sidebar.top;
-	int top = S(8) + index * TabRowH();
-	int bottom = top + TabRowH();
+	RECT box = SidebarItemRect(index);
+	int top = box.top - sidebar.top;
+	int bottom = box.bottom - sidebar.top;
 	if (top < g.sidebarScroll) g.sidebarScroll = top;
 	else if (bottom > g.sidebarScroll + viewport) g.sidebarScroll = bottom - viewport;
 	ClampSidebarScroll();
 }
 
-int SidebarTabAt(POINT pt)
+int SidebarRowAt(POINT pt)
 {
 	RECT sidebar = SidebarRect();
 	if (pt.x < sidebar.left || pt.x >= sidebar.right || pt.y < sidebar.top || pt.y >= sidebar.bottom)
 		return -1;
-	// 滚动条那块板子盖在标签行上：它下面那一行不算悬停，也不算可点。
-	// 不这么挡的话，光标在板子上上下走会一路点亮被板子盖住的标签，重画还白烧 CPU。
+	// 滚动条那块板子盖在行上：它下面那一行不算悬停，也不算可点。
 	if (OverSidebarScrollbar(pt)) return -1;
 	ClampSidebarScroll();
 	int relative = pt.y - sidebar.top - S(8) + g.sidebarScroll;
 	if (relative < 0) return -1;
-	int index = relative / TabRowH();
-	if (index < 0 || index >= (int)g.tabs.size()) return -1;
-	return index;
+	// 行不等高（第 172 条）：从上往下累加，落在哪一行就是哪一行。
+	const std::vector<SidebarRowRef>& rows = SidebarRows();
+	for (int i = 0; i < (int)rows.size(); ++i)
+	{
+		const int h = SidebarRowH(rows[i]);
+		if (relative < h) return i;
+		relative -= h;
+	}
+	return -1;
+}
+
+int SidebarTabAt(POINT pt)
+{
+	const int row = SidebarRowAt(pt);
+	if (row < 0) return -1;
+	const SidebarRowRef& item = SidebarRows()[row];
+	return item.isTab ? item.tab : -1;   // 目录行不是标签（第 171 条）
+}
+
+// 标签根目录有没有箭头：只有虚拟"计算机"页没有（它下面没有可展开的目录子项），
+// 其余一律有——**空目录也画 `>`**，点下去无反应即可（第 178 条：按钮不能凭空消失）。
+static bool TabExpandable(int tabIndex)
+{
+	if (tabIndex < 0 || tabIndex >= (int)g.tabs.size()) return false;
+	const std::wstring& root = g.tabs[tabIndex].treeRoot.empty() ? g.tabs[tabIndex].path : g.tabs[tabIndex].treeRoot;
+	if (root.empty() || IsDrivesPath(root)) return false;
+	return true;
+}
+
+static bool RowHasArrow(const SidebarRowRef& row)
+{
+	// 组头行既不是标签、也没有路径：它只有自己的折叠箭头，由分组那一支单独画。
+	if (!row.isTab && row.path.empty()) return false;
+	if (row.isTab) return TabExpandable(row.tab);
+	return true;   // 目录行永远有 `>`/`∨`，空目录也一样（第 178 条）
+}
+
+// 缩进：组内 +S(26)，每深一层 +S(14)。箭头永远是这一行的最左边那个槽，
+// 文字跟在箭头槽后面（第 171 条起目录行不再画文件夹图标，只有箭头 + 名字）。
+static int RowBase(const SidebarRowRef& row)
+{
+	return row.group >= 0 ? S(26) : S(12);
+}
+
+static int RowArrowLeft(const SidebarRowRef& row)
+{
+	int x = RowBase(row);
+	// 第 1 层子目录的箭头落在父标签文字的起点上，文字再比父行多缩进一格。
+	if (row.depth > 0) x += row.depth * S(14);
+	return x;
+}
+
+static int RowTextLeft(const SidebarRowRef& row)
+{
+	const int x = RowArrowLeft(row);
+	// 箭头槽 14px + 间距 6px = 文字从 20px 起（第 178 条：原来紧贴箭头，看着挤）。
+	// 箭头可点区仍然是箭头自己那 14px，中间 6px 落在行上算行本身，不会变成死区。
+	if (row.depth > 0) return x + S(20);   // 只有箭头槽 + 间距
+	return RowHasArrow(row) ? x + S(20) : x;
+}
+
+int SidebarExpandRowAt(POINT pt)
+{
+	const int row = SidebarRowAt(pt);
+	if (row < 0) return -1;
+	const SidebarRowRef& item = SidebarRows()[row];
+	if (!RowHasArrow(item)) return -1;
+	RECT box = SidebarItemRect(row);
+	const int left = box.left + RowArrowLeft(item);
+	if (pt.x >= left && pt.x < left + S(14)) return row;
+	return -1;
+}
+
+int SidebarFolderAt(POINT pt, std::wstring& folder)
+{
+	folder.clear();
+	const int row = SidebarRowAt(pt);
+	if (row < 0) return -1;
+	const SidebarRowRef& item = SidebarRows()[row];
+	if (item.path.empty() || item.tab < 0 || item.tab >= (int)g.tabs.size()) return -1;
+	folder = item.path;
+	return item.tab;
+}
+
+int SidebarGroupAt(POINT pt)
+{
+	const int row = SidebarRowAt(pt);
+	if (row < 0) return -1;
+	const SidebarRowRef& item = SidebarRows()[row];
+	if (item.isTab || !item.path.empty()) return -1;   // 目录行不是组头（第 171 条）
+	return item.group;
 }
 
 int SidebarCloseAt(POINT pt)
 {
-	int index = SidebarTabAt(pt);
+	const int index = SidebarTabAt(pt);
 	if (index < 0 || g.tabs[index].locked) return -1;
-	RECT box = SidebarItemRect(index);
+	const int row = SidebarRowOfTab(index);
+	if (row < 0) return -1;
+	RECT box = SidebarItemRect(row);
 	if (pt.x >= box.right - S(24) && pt.x < box.right) return index;
 	return -1;
 }
@@ -191,10 +436,16 @@ int SidebarSlotAt(POINT pt)
 	RECT sidebar = SidebarRect();
 	ClampSidebarScroll();
 	int relative = pt.y - sidebar.top - S(8) + g.sidebarScroll;
-	int slot = (relative + TabRowH() / 2) / TabRowH();
-	if (slot < 0) slot = 0;
-	if (slot > (int)g.tabs.size()) slot = (int)g.tabs.size();
-	return slot;
+	if (relative <= 0) return 0;
+	// 插入位按"行中点"算（第 172 条：行不等高，不能拿固定行高除）。
+	const std::vector<SidebarRowRef>& rows = SidebarRows();
+	for (int i = 0; i < (int)rows.size(); ++i)
+	{
+		const int h = SidebarRowH(rows[i]);
+		if (relative < h / 2) return i;
+		relative -= h;
+	}
+	return (int)rows.size();
 }
 
 // ---------------------------------------------------------------------------
@@ -211,20 +462,92 @@ void DrawSidebar(HDC dc)
 	int saved = SaveDC(dc);
 	IntersectClipRect(dc, rc.left, rc.top, rc.right, rc.bottom);
 
-	for (int i = 0; i < (int)g.tabs.size(); ++i)
+	const std::vector<SidebarRowRef>& rows = SidebarRows();
+	for (int r = 0; r < (int)rows.size(); ++r)
 	{
-		RECT box = SidebarItemRect(i);
+		RECT box = SidebarItemRect(r);
 		if (box.bottom <= rc.top || box.top >= rc.bottom) continue;
-		bool selected = i == g.tab;
+		const SidebarRowRef& item = rows[r];
+
+		// 分组头（第 166 条）：折叠箭头 + 粗体组名 + 标签数量，没有关闭叉、没有锁。
+		// 组头行是"组下标有效 + 没有路径"；目录行有这个组的组号但没有组头该有的东西。
+		if (!item.isTab && item.path.empty() && item.group >= 0)
+		{
+			const int gi = item.group;
+			if (gi >= (int)g.tabGroups.size()) continue;
+			if (gi == g.hoverGroup) Fill(dc, box, g.cHover);
+			int count = 0;
+			for (const Tab& tab : g.tabs)
+			{
+				if (tab.group == gi) ++count;
+			}
+			// 折叠时是 ">"，展开时是 "v"（DrawChevron: 1=右, 2=下）。
+			RECT arrow{ box.left + S(8), box.top, box.left + S(22), box.bottom };
+			DrawChevron(dc, arrow, g.tabGroups[gi].collapsed ? 1 : 3, g.cText, true);
+			std::wstring label = g.tabGroups[gi].name;
+			if (count > 0) label += L" (" + std::to_wstring(count) + L")";
+			RECT groupText{ box.left + S(26), box.top, box.right - S(8), box.bottom };
+			// 正在改这一组的名字时，名字让位给输入框（同标签备注）。
+			if (!(g.inlineTabGroup && g.inlineTarget == gi))
+			{
+				Text(dc, label, groupText, g.cText, g.fontBold,
+					DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+			}
+			continue;
+		}
+
+		const int i = item.tab;
+		if (i < 0 || i >= (int)g.tabs.size()) continue;
+
+		// 目录行（第 171 条）：不是标签，不画选中条、关闭叉和锁，也不画文件夹图标。
+		// 只画"箭头 + 名字"；它正好是这个标签当前所在目录时给一块底色。
+		if (!item.isTab)
+		{
+			const bool here = i == g.tab && _wcsicmp(item.path.c_str(), g.path.c_str()) == 0;
+			// 选中态要"亮"（第 171 条手测：深色主题下 cSurface 与面板底色只差 9 级，看着像没选中）。
+			// 用列表同一套选中色（cSelect = 面板底混强调色），再配粗体，深/浅两种主题都站得住。
+			if (here) Fill(dc, box, g.cSelect);
+			const int arrowLeft = box.left + RowArrowLeft(item);
+			if (RowHasArrow(item))
+			{
+				DirNode* node = FindDirNode(item.path);
+				RECT arrow{ arrowLeft, box.top, arrowLeft + S(14), box.bottom };
+				// 收起 ">"、展开 "∨"：方向和资源管理器一致。
+				DrawChevron(dc, arrow, node && node->open ? 3 : 1,
+					here ? g.cText : Mix(g.cText, g.cDim, 45), true);
+			}
+			RECT childText{ box.left + RowTextLeft(item), box.top, box.right - S(10), box.bottom };
+			Text(dc, LeafLabel(item.path), childText,
+				here ? g.cText : Mix(g.cText, g.cDim, 45), here ? g.fontBold : g.fontUi,
+				DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+			continue;
+		}
+
+		// 标签行：一行文字（备注 + 名称）。第 172 条试过第二行写路径，用户要求撤掉（172.5）。
+		// 当前标签且停在根目录时整行高亮；进到别处高亮让给目录行，这里只留左侧那条竖线。
+		const std::wstring& root = g.tabs[i].treeRoot.empty() ? g.tabs[i].path : g.tabs[i].treeRoot;
+		const bool atRoot = _wcsicmp(g.tabs[i].path.c_str(), root.c_str()) == 0;
+		bool selected = i == g.tab && atRoot;
+		bool active = i == g.tab;
 		bool hover = i == g.hoverTab;
 
 		if (selected) Fill(dc, box, g.cSurface);
 		else if (hover) Fill(dc, box, g.cHover);
 		if (i == g.dropTab) Fill(dc, box, Mix(g.cSurface, g.cAccent, 22));
-		if (selected) Fill(dc, RECT{ box.left, box.top + S(6), box.left + S(3), box.bottom - S(6) }, g.cAccent);
+		if (active) Fill(dc, RECT{ box.left, box.top + S(6), box.left + S(3), box.bottom - S(6) }, g.cAccent);
 		if (i == g.dropTab) Frame(dc, box, g.cAccent);
 
-		RECT textRect{ box.left + S(12), box.top, box.right - S(30), box.bottom };
+		const int arrowLeft = box.left + RowArrowLeft(item);
+		if (RowHasArrow(item))
+		{
+			// 收起 ">"、展开 "∨"，和分组头同一个画法。
+			DirNode* node = FindDirNode(root);
+			RECT arrow{ arrowLeft, box.top, arrowLeft + S(14), box.bottom };
+			DrawChevron(dc, arrow, node && node->open ? 3 : 1,
+				selected ? g.cText : Mix(g.cText, g.cBg, 30), true);
+		}
+		const int textLeft = box.left + RowTextLeft(item);
+		RECT textRect{ textLeft, box.top, box.right - S(30), box.bottom };
 		// 正在编辑这一个标签的备注时，名字那段先让位给输入框（第 154 条）。
 		if (!(g.inlineTabRemark && g.inlineTarget == i))
 		{
@@ -245,8 +568,8 @@ void DrawSidebar(HDC dc)
 			Text(dc, g.tabs[i].name, textRect, g.cText, font,
 				DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
 		}
-
-		RECT iconBox{ box.right - S(24), box.top + (TabRowH() - S(12)) / 2, box.right - S(12), box.top + (TabRowH() + S(12)) / 2 };
+		RECT iconBox{ box.right - S(24), box.top + (TabRowH() - S(12)) / 2,
+			box.right - S(12), box.top + (TabRowH() + S(12)) / 2 };
 		if (g.tabs[i].locked || g.tabs[i].lockPath)
 			DrawLock(dc, iconBox, g.cDim);
 		else
@@ -269,7 +592,6 @@ void DrawSidebar(HDC dc)
 		}
 	}
 
-	// 标签备注的输入框就画在标签行上（和列表里的内联重命名同一套编辑状态）。
 	DrawTabRemark(dc);
 
 	// 滚动条：面板右缘一块实心底板 + 滑块，画在标签面板自己的绘制里
@@ -301,7 +623,8 @@ void DrawSidebar(HDC dc)
 	if (g.dragTabActive)
 	{
 		RECT sidebar = SidebarRect();
-		int y = sidebar.top + S(8) + g.dropSlot * TabRowH() - g.sidebarScroll;
+		// 插入线按不等高行表算（第 172 条）：不能再用 dropSlot × 固定行高。
+		int y = SidebarSlotTop(g.dropSlot);
 		Fill(dc, RECT{ sidebar.left + S(4), y - S(1), sidebar.right - S(4), y + S(1) }, g.cAccent);
 
 		if (g.dragTab >= 0 && g.dragTab < (int)g.tabs.size())

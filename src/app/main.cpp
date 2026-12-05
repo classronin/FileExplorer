@@ -5,6 +5,7 @@
 #include "platform/platform.h"
 #include "ui/pane.h"
 #include "ui/ui.h"
+#include "ui/sidebar_input.h"
 
 #include <windows.h>
 #include <ole2.h>
@@ -69,6 +70,8 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ LPWSTR, _I
 	// 体积缓存预热：后台线程读 sizes.db，第一次悬停文件夹就能直接出数。
 	StartFolderSizeCache();
 
+	// 输入处理器在窗口建立前挂好：区域（侧栏）自己声明关心哪些事件（第 170 条）。
+	SidebarRegisterHandlers();
 	// 隐藏状态下把各 Pane 排好（Pane 自己的首帧在窗口显示后才画：隐藏窗口的失效会被系统丢掉）。
 	LayoutPanes();
 

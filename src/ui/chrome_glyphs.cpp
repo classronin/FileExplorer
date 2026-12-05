@@ -46,11 +46,18 @@ void DrawChevron(HDC dc, RECT box, int direction, COLORREF color, bool enabled)
 		points[1] = { cx + arm, cy };
 		points[2] = { cx - arm, cy + arm };
 	}
-	else
+	else if (direction == 2)
 	{
 		points[0] = { cx - arm, cy + arm };
 		points[1] = { cx, cy - arm };
 		points[2] = { cx + arm, cy + arm };
+	}
+	else
+	{
+		// 3 = 向下："∨"，展开态用这一个（第 171 条）。
+		points[0] = { cx - arm, cy - arm };
+		points[1] = { cx, cy + arm };
+		points[2] = { cx + arm, cy - arm };
 	}
 
 	HPEN pen = CreatePen(PS_SOLID, S(2), enabled ? color : Mix(color, g.cChrome, 55));

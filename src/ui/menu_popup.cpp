@@ -110,10 +110,21 @@ void OpenViewMenu(const RECT& anchor)
 	OpenMenu(items, anchor, 0, -1);
 }
 
-void OpenSidebarMenu(const RECT& anchor, int tabIndex)
+void OpenSidebarMenu(const RECT& anchor, int tabIndex, int groupIndex)
 {
+	const bool hasTab = tabIndex >= 0 && tabIndex < (int)g.tabs.size();
+	const bool hasGroup = groupIndex >= 0 && groupIndex < (int)g.tabGroups.size();
+	panel.tabIndex = hasTab ? tabIndex : -1;
+	panel.groupIndex = hasGroup ? groupIndex : -1;
+
 	std::vector<PanelItem> items;
-	if (tabIndex >= 0 && tabIndex < (int)g.tabs.size())
+	if (hasGroup)
+	{
+		// 分组菜单（第 166 条）：组头不是标签，没有"备注/锁定"这些标签专属动作。
+		items.push_back({ L"重命名分组", CmdRenameGroup, false, false });
+		items.push_back({ L"关闭分组", CmdCloseGroup, false, false });
+	}
+	else if (hasTab)
 	{
 		// "备注"放第一位（第 154 条）：标签上最常改的就是它。
 		items.push_back({ L"备注", CmdTabRemark, false, false });
@@ -122,6 +133,36 @@ void OpenSidebarMenu(const RECT& anchor, int tabIndex)
 		bool pathLocked = g.tabs[tabIndex].lockPath;
 		items.push_back({ pathLocked ? L"解锁路径" : L"锁定路径", CmdTabLockPath, false, false });
 	}
+
+	// 分组动作自成一段：移入/移出 + 新建。
+	if (hasTab)
+	{
+		const int group = g.tabs[tabIndex].group;
+		if (!g.tabGroups.empty())
+		{
+			items.push_back({ L"", 0, false, true });
+			if (group >= 0 && group < (int)g.tabGroups.size())
+			{
+				items.push_back({ L"移出分组", CmdUngroupTab, false, false });
+			}
+			else
+			{
+				PanelItem into;
+				into.label = L"移入分组";
+				for (int gi = 0; gi < (int)g.tabGroups.size(); ++gi)
+					into.children.push_back({ g.tabGroups[gi].name, CmdMoveToGroup, false, false, true, gi });
+				items.push_back(into);
+			}
+			items.push_back({ L"新建分组", CmdNewGroup, false, false });
+		}
+		else
+		{
+			items.push_back({ L"", 0, false, true });
+			items.push_back({ L"新建分组", CmdNewGroup, false, false });
+		}
+	}
+
+	items.push_back({ L"", 0, false, true });
 	items.push_back({ L"新建标签", CmdTabNew, false, false });
 	// "打开常用位置 >"贴着"新建标签"放（第 163 条）：两者都是"开一个新标签"，
 	// 区别只是落点——一个是当前目录，一个是系统已知文件夹。
@@ -136,11 +177,11 @@ void OpenSidebarMenu(const RECT& anchor, int tabIndex)
 		places.children.push_back({ KnownPlaceLabel(id), CmdOpenKnownFolder, false, false, true, id });
 	}
 	if (!places.children.empty()) items.push_back(places);
-	if (tabIndex >= 0 && tabIndex < (int)g.tabs.size())
-		items.push_back({ L"关闭标签", CmdTabClose, false, false });
+	if (hasGroup) items.push_back({ L"新建分组", CmdNewGroup, false, false });
+	if (hasTab) items.push_back({ L"关闭标签", CmdTabClose, false, false });
 	items.push_back({ L"", 0, false, true });
 	items.push_back({ L"添加当前目录", CmdTabAddCurrent, false, false });
-	OpenMenu(items, anchor, 1, tabIndex);
+	OpenMenu(items, anchor, 1, panel.tabIndex);
 }
 
 void OpenListMenu(const RECT& anchor)
@@ -555,6 +596,34 @@ static void RunPanelCommand(int command, int param)
 		const std::wstring path = KnownPlacePath(param);
 		// 备注就写子菜单名：标签显示成 "桌面 Desktop"（第 164 条）。
 		if (!path.empty()) OpenPathInNewTab(path, true, KnownPlaceLabel(param));
+		return;
+	}
+	// 分组四条（第 166 条）。
+	if (command == CmdNewGroup)
+	{
+		int source = panel.tabIndex;
+		if (source < 0 || source >= (int)g.tabs.size()) source = g.tab;
+		CreateTabGroup(source);
+		return;
+	}
+	if (command == CmdRenameGroup)
+	{
+		if (panel.groupIndex >= 0) BeginTabGroupRename(panel.groupIndex);
+		return;
+	}
+	if (command == CmdCloseGroup)
+	{
+		if (panel.groupIndex >= 0) CloseTabGroup(panel.groupIndex);
+		return;
+	}
+	if (command == CmdMoveToGroup)
+	{
+		MoveTabToGroup(panel.tabIndex, param);
+		return;
+	}
+	if (command == CmdUngroupTab)
+	{
+		MoveTabToGroup(panel.tabIndex, -1);
 		return;
 	}
 	if (command == CmdTabRemark)
