@@ -246,19 +246,28 @@ void OpenListMenu(const RECT& anchor)
 		items.push_back({ L"设置为桌面背景", CmdSetWallpaper, false, false });
 	}
 
-	// 7-Zip 三条：只对单选生效（名字要写进菜单）。没有 7zG.exe 就整组不出现，
-	// 不给"灰条"——一组都点不动的灰行只是脏。
+	// 7-Zip（第 157 / 182 条）：
+	//   单选：打开压缩包 / 解压到 "xxx\" / 添加到压缩包…
+	//   多选：只留"添加到压缩包…"——另外两条的名字要写进菜单，多选时没有意义。
+	// 没有 7zG.exe 就整组不出现，不给"灰条"——一组都点不动的灰行只是脏。
 	std::vector<PanelItem> zipItems;
-	if (single && index >= 0 && index < (int)g.entries.size() && !drives)
+	if (!drives && selected > 0 && index >= 0 && index < (int)g.entries.size())
 	{
-		const Entry& entry = g.entries[index];
-		bool needExtract = !entry.isDir && ArchiveCanExtract(entry.name);
-		if (needExtract && ArchiveFmReady())
-			zipItems.push_back({ L"打开压缩包", CmdArchiveOpen, false, false });
-		if (needExtract && ArchiveGuiReady())
-			zipItems.push_back({ L"解压到 \"" + ArchiveExtractFolderName(entry.name) + L"\\\"", CmdArchiveExtract, false, false });
-		if (ArchiveGuiReady())
+		if (single)
+		{
+			const Entry& entry = g.entries[index];
+			bool needExtract = !entry.isDir && ArchiveCanExtract(entry.name);
+			if (needExtract && ArchiveFmReady())
+				zipItems.push_back({ L"打开压缩包", CmdArchiveOpen, false, false });
+			if (needExtract && ArchiveGuiReady())
+				zipItems.push_back({ L"解压到 \"" + ArchiveExtractFolderName(entry.name) + L"\\\"", CmdArchiveExtract, false, false });
+			if (ArchiveGuiReady())
+				zipItems.push_back({ L"添加到压缩包…", CmdArchiveAdd, false, false });
+		}
+		else if (ArchiveGuiReady())
+		{
 			zipItems.push_back({ L"添加到压缩包…", CmdArchiveAdd, false, false });
+		}
 	}
 	if (!zipItems.empty())
 	{

@@ -124,7 +124,8 @@ std::wstring ArchiveExtractFolderName(const std::wstring& name);
 std::wstring ArchiveAddBaseName(const std::wstring& path, bool isDir);
 void ArchiveOpen(const std::wstring& path);
 void ArchiveExtractTo(const std::wstring& path);
-void ArchiveAddTo(const std::wstring& path, bool isDir);
+// 多选"添加到压缩包…"（第 182 条）：folder 是这些条目所在的目录，names 是条目名；单选也走这条。
+void ArchiveAddSelection(const std::wstring& folder, const std::vector<std::wstring>& names);
 
 LRESULT CALLBACK MainWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
 int WindowDpiFallback();

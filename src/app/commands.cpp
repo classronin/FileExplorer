@@ -160,7 +160,20 @@ void RunCommand(int command)
 	case CmdArchiveExtract:
 	case CmdArchiveAdd:
 	{
-		// 三条都只对"单选"生效（名字要拼进菜单和对话框），多选时菜单里也不给。
+		// "打开压缩包" / "解压" 只对单选有意义（名字要拼进参数）；
+		// "添加到压缩包…" 对多选同样生效（第 182 条），一次把所有选中项交给 7zG。
+		if (command == CmdArchiveAdd)
+		{
+			std::vector<std::wstring> names;
+			for (size_t i = 0; i < g.sel.size() && i < g.entries.size(); ++i)
+			{
+				if (g.sel[i]) names.push_back(g.entries[i].name);
+			}
+			if (names.empty() && g.lead >= 0 && g.lead < (int)g.entries.size())
+				names.push_back(g.entries[g.lead].name);
+			if (!names.empty()) ArchiveAddSelection(g.path, names);
+			break;
+		}
 		int index = g.lead;
 		if (index < 0 || index >= (int)g.entries.size() || !IsSelected(index))
 		{
@@ -173,8 +186,7 @@ void RunCommand(int command)
 		if (index < 0 || index >= (int)g.entries.size()) break;
 		const Entry& entry = g.entries[index];
 		if (command == CmdArchiveOpen) ArchiveOpen(entry.path);
-		else if (command == CmdArchiveExtract) ArchiveExtractTo(entry.path);
-		else ArchiveAddTo(entry.path, entry.isDir);
+		else ArchiveExtractTo(entry.path);
 		break;
 	}
 	case CmdCopy:

@@ -336,17 +336,29 @@ void ArchiveExtractTo(const std::wstring& path)
 	RunZipGui(dir + L"7zG.exe", args, parent);
 }
 
-void ArchiveAddTo(const std::wstring& path, bool isDir)
+// 多选"添加到压缩包…"（第 182 条）：工作目录仍是这些条目所在的目录，
+// `--` 之后一次给足所有名字，7zG 自己弹对话框问归档名、覆盖、密码。
+// 单选也走这里：预填名照 7-Zip 的规矩取那条自己的名字，多选取容器的目录名。
+void ArchiveAddSelection(const std::wstring& folder, const std::vector<std::wstring>& names)
 {
 	const std::wstring& dir = ZipDir();
-	if (dir.empty() || path.empty()) return;
+	if (dir.empty() || folder.empty() || names.empty()) return;
 
-	std::wstring parent = DirOf(path);
-	std::wstring base = ArchiveAddBaseName(path, isDir);
+	std::wstring base;
+	if (names.size() == 1)
+	{
+		const std::wstring full = JoinPath(folder, names[0]);
+		base = ArchiveAddBaseName(full, IsDirectory(full));
+	}
+	else
+	{
+		base = NameOf(folder);
+		// 盘根没有叶子名（`E:\`），别让对话框空着。
+		if (base.empty() || base == folder) base = L"Archive";
+		base = UniqueArchiveBase(folder, base);
+	}
 
-	// a = 添加；-ad = 弹 7zG 的"添加到压缩包"对话框；-saa = 自动补扩展名。
-	// -- 之后第一个是归档名，其余是要压的内容（工作目录设在父目录，
-	// 归档里就只存单层名字，和资源管理器右键的结果一样）。
-	std::wstring args = L"a -ad -saa -- " + Quote(base) + L" " + Quote(NameOf(path));
-	RunZipGui(dir + L"7zG.exe", args, parent);
+	std::wstring args = L"a -ad -saa -- " + Quote(base);
+	for (const std::wstring& name : names) args += L" " + Quote(name);
+	RunZipGui(dir + L"7zG.exe", args, folder);
 }

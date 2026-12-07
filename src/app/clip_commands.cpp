@@ -345,6 +345,26 @@ void CopySelection(bool cut)
 	if (g.hwnd) InvalidateAll();
 }
 
+// 剪贴板里写的是 DROPEFFECT_MOVE 就说明来源按了"剪切"（资源管理器、7-Zip、我们自己的剪切都写这一格）。
+// 以前只认 `g.cut && paths == g.clip`，于是从资源管理器剪过来的东西被当成复制：粘完源还在（第 182 条）。
+static bool ClipboardPrefersMove()
+{
+	UINT format = RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT);
+	if (!format) return false;
+	if (!OpenClipboard(g.hwnd)) return false;
+	bool move = false;
+	if (HANDLE data = GetClipboardData(format))
+	{
+		if (DWORD* value = (DWORD*)GlobalLock(data))
+		{
+			move = (*value & DROPEFFECT_MOVE) != 0;
+			GlobalUnlock(data);
+		}
+	}
+	CloseClipboard();
+	return move;
+}
+
 void PasteClipboard()
 {
 	std::vector<std::wstring> paths = ClipboardFileList();
@@ -361,7 +381,10 @@ void PasteClipboard()
 		return;
 	}
 
-	bool cut = g.cut && paths == g.clip;
+	// 剪切来源有两种：我们自己剪的（`g.cut` + 清单一致），或者别的程序剪的
+	// （资源管理器 Ctrl+X → CFSTR_PREFERREDDROPEFFECT = DROPEFFECT_MOVE）。
+	// 只认前者的话，从资源管理器剪过来的东西会被当成复制，粘完源文件还在（第 182 条）。
+	bool cut = (g.cut && paths == g.clip) || ClipboardPrefersMove();
 
 	// 逐条算目标。同目录粘贴在资源管理器里是"复制出一份副本"：Ctrl+X、Esc 取消剪切、
 	// 再 Ctrl+V，落在原目录时必须改名复制，不能拿"自己"当目标再报冲突失败（第 118 条）。
