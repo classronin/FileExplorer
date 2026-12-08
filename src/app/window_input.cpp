@@ -464,6 +464,8 @@ void HandleLeftUp(HWND hwnd, POINT pt)
 			if (pressed == 0) GoBack();
 			else if (pressed == 1) GoForward();
 			else if (pressed == 2) GoUp();
+			else if (pressed == 3) OpenTerminal(g.terminalKind);            // 终端：按默认 shell 开
+			else if (pressed == 4) OpenTerminalMenu(TerminalDropRect());    // v：下拉选默认 shell
 		}
 		UpdateHover(pt);
 		return;

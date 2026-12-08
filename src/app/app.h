@@ -126,6 +126,14 @@ void ArchiveOpen(const std::wstring& path);
 void ArchiveExtractTo(const std::wstring& path);
 // 多选"添加到压缩包…"（第 182 条）：folder 是这些条目所在的目录，names 是条目名；单选也走这条。
 void ArchiveAddSelection(const std::wstring& folder, const std::vector<std::wstring>& names);
+// 终端（第 184 条）：kind 0 = cmd，1 = PowerShell，2 = pwsh；都按名字从 PATH 里找。
+const wchar_t* TerminalExeName(int kind);
+const wchar_t* TerminalLabel(int kind);
+void OpenTerminal(int kind);
+// 按名字在 PATH 里找一个可执行文件（SearchPathW 语义），找到给完整路径（第 186 条）。
+bool ResolveOnPath(const wchar_t* exe, std::wstring& full);
+// 在终端里执行一行命令（`uv python list` 这种），窗口留着看输出。
+bool RunInConsole(const std::wstring& commandLine, const std::wstring& workDir);
 
 LRESULT CALLBACK MainWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
 int WindowDpiFallback();

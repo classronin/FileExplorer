@@ -80,6 +80,9 @@ void LoadConfig()
 		g.themeMode = legacy.empty() ? 2 : (legacy == L"1" ? 1 : 0);
 	}
 	if (g.themeMode < 0 || g.themeMode > 2) g.themeMode = 2;
+	// 工具栏"终端 v"的默认 shell（第 184 条）：0 cmd / 1 PowerShell / 2 pwsh。
+	g.terminalKind = _wtoi(IniValue(text, L"ui", L"terminal", L"0").c_str());
+	if (g.terminalKind < 0 || g.terminalKind > 2) g.terminalKind = 0;
 	std::wstring face = IniValue(text, L"ui", L"face", L"");
 	if (!face.empty()) g.face = face;
 	g.pt = _wtoi(IniValue(text, L"ui", L"pt", L"10").c_str());
@@ -196,6 +199,7 @@ static std::wstring BuildConfigText()
 	text += std::wstring(L"max=") + (g.maximized ? L"1" : L"0") + L"\r\n";
 	text += L"\r\n[ui]\r\n";
 	text += std::wstring(L"theme=") + std::to_wstring(g.themeMode) + L"\r\n";
+	text += std::wstring(L"terminal=") + std::to_wstring(g.terminalKind) + L"\r\n";
 	text += std::wstring(L"dark=") + (g.dark ? L"1" : L"0") + L"\r\n";
 	text += std::wstring(L"face=") + g.face + L"\r\n";
 	swprintf_s(line, L"pt=%d\r\n", g.pt);

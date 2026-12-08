@@ -17,6 +17,9 @@ std::wstring AddressPartTarget(int index);
 void OpenAddressMenu(const RECT& anchor);
 void OpenAddressContents(const std::wstring& path, const RECT& anchor);
 RECT SearchRect();
+// 工具栏右侧两个按钮（第 184 条）：`终端` 与它的 `v` 下拉，位置在地址栏和搜索框之间。
+RECT TerminalButtonRect();
+RECT TerminalDropRect();
 // 标签面板的一行。三样东西别混：
 //   组头行：!isTab 且 group >= 0
 //   标签行：isTab，depth = 0，path 为空（它自己就是 g.tabs[tab]）
@@ -154,6 +157,8 @@ bool PanelKeyDown(WPARAM vk);
 bool PanelWheel(int delta);
 
 void OpenViewMenu(const RECT& anchor);
+// 工具栏"终端 v"的下拉（第 184/186 条）。
+void OpenTerminalMenu(const RECT& anchor);
 // groupIndex >= 0 时是按在分组头上的菜单（第 166 条）。
 void OpenSidebarMenu(const RECT& anchor, int tabIndex, int groupIndex = -1);
 void OpenListMenu(const RECT& anchor);

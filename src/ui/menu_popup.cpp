@@ -303,6 +303,17 @@ void OpenListMenu(const RECT& anchor)
 	OpenMenu(items, anchor, 2, -1);
 }
 
+// 工具栏"终端 v"的下拉（第 184/186 条）：三条 shell，打勾的是当前默认；
+// 选任意一条 = 设为默认 + 立刻按当前目录开一个（一次点击两件事）。
+void OpenTerminalMenu(const RECT& anchor)
+{
+	std::vector<PanelItem> items;
+	items.push_back({ TerminalLabel(0), CmdTerminalCmd, g.terminalKind == 0, false });
+	items.push_back({ TerminalLabel(1), CmdTerminalPowerShell, g.terminalKind == 1, false });
+	items.push_back({ TerminalLabel(2), CmdTerminalPwsh, g.terminalKind == 2, false });
+	OpenMenu(items, anchor, 0, -1);
+}
+
 // 列表空白处右键：也是自绘菜单。以前这里走的是 Shell 的 IContextMenu
 // （慢，还得跟着第三方扩展的脾气走），现在整条 Shell 菜单链已经删掉。
 void OpenBackgroundMenu(const RECT& anchor)

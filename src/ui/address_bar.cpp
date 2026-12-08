@@ -22,9 +22,9 @@ static std::vector<AddressPart> s_parts;
 RECT AddressRect()
 {
 	RECT toolbar = ToolbarRect();
-	RECT search = SearchRect();
 	int left = toolbar.left + S(10) + 3 * (S(28) + S(4)) + S(10);
-	int right = search.left - S(10);
+	// 右边让给"终端"和它的 `v`（第 184 条），不再直接顶到搜索框。
+	int right = TerminalButtonRect().left - S(10);
 	if (right <= left) right = left;
 	int height = S(26);
 	int top = toolbar.top + (toolbar.bottom - toolbar.top - height) / 2;

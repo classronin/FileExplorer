@@ -896,15 +896,39 @@ bool DoRename(int entryIndex, const std::wstring& newName)
 	if (newName == entry.name) return true;
 
 	std::wstring target = JoinPath(ParentOf(entry.path), newName);
-	if (PathExists(target))
+	// 只改大小写的重命名（`resvg` → `reSVG`）：`PathExists(target)` 命中的其实就是源自己，
+	// 不能当成"同名项目已存在"挡掉（第 183 条）。NTFS 的 MoveFileW 支持这种改名，
+	// 一次调用就把磁盘上的大小写换掉，之后刷新才看得到新写法。
+	const bool caseOnly = _wcsicmp(entry.path.c_str(), target.c_str()) == 0;
+	if (!caseOnly && PathExists(target))
 	{
 		SetStatus(L"同名项目已存在", true);
 		return false;
 	}
 	if (!MoveFileW(ApiPath(entry.path).c_str(), ApiPath(target).c_str()))
 	{
-		SetStatus(L"重命名失败", true);
-		return false;
+		// 兜底：只改大小写时，先挪到一个临时名再挪回目标名。
+		// MoveFileW 在 NTFS 上一般能直接改名，但遇到被占用/网络卷/大小写不敏感的共享时会失败；
+		// 两步走不改变任何别的东西，只是为了把名字的写法换掉（第 183 条）。
+		bool ok = false;
+		if (caseOnly)
+		{
+			for (int attempt = 0; attempt < 8 && !ok; ++attempt)
+			{
+				std::wstring temp = target + L".~rename" + std::to_wstring(attempt);
+				if (PathExists(temp)) continue;
+				if (MoveFileW(ApiPath(entry.path).c_str(), ApiPath(temp).c_str()))
+				{
+					if (MoveFileW(ApiPath(temp).c_str(), ApiPath(target).c_str())) ok = true;
+					else MoveFileW(ApiPath(temp).c_str(), ApiPath(entry.path).c_str());   // 挪回去，别留下半截
+				}
+			}
+		}
+		if (!ok)
+		{
+			SetStatus(L"重命名失败", true);
+			return false;
+		}
 	}
 	RecordUndo(1, entry.path, target);
 	MoveThumbCache(entry.path, target, entry.isDir);

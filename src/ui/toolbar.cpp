@@ -17,6 +17,28 @@ static RECT ToolbarButtonRect(int index)
 	return RECT{ left, top, left + size, top + size };
 }
 
+// 工具栏右侧那两个按钮（第 184 条）：`终端` 和它的 `v` 下拉，夹在地址栏和搜索框之间。
+// 从搜索框往左排：`v` 紧贴搜索框，`终端` 再往左一个间距。
+static RECT RightToolButtonRect(int width, int right)
+{
+	RECT toolbar = ToolbarRect();
+	int height = S(26);
+	int top = toolbar.top + (toolbar.bottom - toolbar.top - height) / 2;
+	return RECT{ right - width, top, right, top + height };
+}
+
+RECT TerminalDropRect()
+{
+	RECT search = SearchRect();
+	return RightToolButtonRect(S(24), search.left - S(8));
+}
+
+RECT TerminalButtonRect()
+{
+	RECT drop = TerminalDropRect();
+	return RightToolButtonRect(S(54), drop.left - S(6));
+}
+
 int ToolbarButtonAt(POINT pt)
 {
 	for (int i = 0; i < 3; ++i)
@@ -26,6 +48,12 @@ int ToolbarButtonAt(POINT pt)
 		InflateRect(&box, S(2), S(2));
 		if (pt.x >= box.left && pt.x < box.right && pt.y >= box.top && pt.y < box.bottom) return i;
 	}
+	// 右侧两个：3 = 终端，4 = `v` 下拉。命中区就是画出来的框，不外扩——
+	// 它们紧挨着地址栏和搜索框，扩出去会把两边的点击抢走。
+	RECT terminal = TerminalButtonRect();
+	if (pt.x >= terminal.left && pt.x < terminal.right && pt.y >= terminal.top && pt.y < terminal.bottom) return 3;
+	RECT drop = TerminalDropRect();
+	if (pt.x >= drop.left && pt.x < drop.right && pt.y >= drop.top && pt.y < drop.bottom) return 4;
 	return -1;
 }
 
@@ -77,6 +105,23 @@ void DrawToolbar(HDC dc)
 	}
 
 	DrawAddressBar(dc);
+
+	// 终端按钮 + `v` 下拉（第 184 条）：默认 shell 在 `v` 里改，按钮本身只负责"开一个"。
+	{
+		RECT terminal = TerminalButtonRect();
+		bool hot = g.hoverToolbar == 3;
+		bool down = hot && g.pressToolbar == 3;
+		RoundFill(dc, terminal, S(4), down ? Mix(g.cSurface, g.cText, 15) : (hot ? g.cHover : g.cSurface));
+		RoundFrame(dc, terminal, S(4), g.cBorder, 1);
+		Text(dc, L"终端", terminal, g.cText, g.fontUi, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+		RECT drop = TerminalDropRect();
+		bool dropHot = g.hoverToolbar == 4;
+		bool dropDown = dropHot && g.pressToolbar == 4;
+		RoundFill(dc, drop, S(4), dropDown ? Mix(g.cSurface, g.cText, 15) : (dropHot ? g.cHover : g.cSurface));
+		RoundFrame(dc, drop, S(4), g.cBorder, 1);
+		DrawChevron(dc, drop, 3, g.cText, true);   // 3 = 向下 ∨，这里表示"展开这个下拉"
+	}
 
 	RECT search = SearchRect();
 	RoundFill(dc, search, S(4), g.cSurface);

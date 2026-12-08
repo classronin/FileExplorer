@@ -189,6 +189,19 @@ void RunCommand(int command)
 		else ArchiveExtractTo(entry.path);
 		break;
 	}
+	case CmdTerminalCmd:
+	case CmdTerminalPowerShell:
+	case CmdTerminalPwsh:
+	{
+		// 下拉里选中哪一条，**只**把它记成默认（写进 config.ini），不在这里开窗口（第 187 条）：
+		// 开窗口是 `终端` 按钮的事。一个入口只做一件事，选默认不会顺手弹一个终端出来。
+		int kind = command == CmdTerminalCmd ? 0 : (command == CmdTerminalPowerShell ? 1 : 2);
+		g.terminalKind = kind;
+		SaveConfig();
+		SetStatus(std::wstring(L"终端默认：") + TerminalLabel(kind));
+		if (g.hwnd) InvalidateAll();
+		break;
+	}
 	case CmdCopy:
 		if (!DrivesView()) CopySelection(false);
 		break;
@@ -405,11 +418,82 @@ void SubmitAddress()
 			if (g.hwnd) InvalidateAll();
 			return;
 		}
-		if (!NavigateTo(text, true))
+		// 先展开 %VAR%（资源管理器地址栏认 %windir%、%TEMP% 这类写法）。
+		std::wstring target = text;
+		if (text.find(L'%') != std::wstring::npos)
 		{
-			g.address = DisplayPath(g.path);
-			g.addressCaret = (int)g.address.size();
+			wchar_t buffer[32768] = {};
+			DWORD n = ExpandEnvironmentStringsW(text.c_str(), buffer, 32768);
+			if (n > 0 && n <= 32768) target.assign(buffer, n - 1);
 		}
+		if (NavigateTo(target, true))
+		{
+			if (g.hwnd) InvalidateAll();
+			return;
+		}
+		// 不是目录，就当"程序名 / 命令行"处理（第 185/186 条）。
+		// 第一个词能在 PATH 里找到才算命令：带参数的（`uv python list`、`git status`）开一个终端执行，
+		// 输出留在窗口里；只有一个程序名（`notepad`）仍旧直接启动，和双击 exe 一样。
+		{
+			size_t space = target.find_first_of(L" \t");
+			std::wstring token = space == std::wstring::npos ? target : target.substr(0, space);
+			bool needsPath = token.find_first_of(L"\\/") != std::wstring::npos ||
+				(token.size() >= 2 && token[1] == L':');
+			std::wstring found;
+			if (!needsPath && !token.empty() && ResolveOnPath(token.c_str(), found))
+			{
+				if (space != std::wstring::npos)
+				{
+					if (RunInConsole(target, g.path))
+					{
+						SetStatus(L"已在终端执行：" + target);
+						g.address = DisplayPath(g.path);
+						g.addressCaret = (int)g.address.size();
+						if (g.hwnd) InvalidateAll();
+						return;
+					}
+				}
+				SHELLEXECUTEINFOW info{ sizeof(info) };
+				info.fMask = SEE_MASK_FLAG_NO_UI;
+				info.lpVerb = L"open";
+				info.lpFile = found.c_str();
+				info.lpDirectory = g.path.empty() ? nullptr : g.path.c_str();
+				info.nShow = SW_SHOWNORMAL;
+				if (ShellExecuteExW(&info))
+				{
+					SetStatus(L"已启动：" + token);
+					g.address = DisplayPath(g.path);
+					g.addressCaret = (int)g.address.size();
+					if (g.hwnd) InvalidateAll();
+					return;
+				}
+				SetStatus(L"启动失败：" + token, true);
+				g.address = DisplayPath(g.path);
+				g.addressCaret = (int)g.address.size();
+				if (g.hwnd) InvalidateAll();
+				return;
+			}
+		}
+		// 不是命令名：整串交给 ShellExecute（文档、图片这类按系统关联打开），照样不弹错误框。
+		{
+			SHELLEXECUTEINFOW info{ sizeof(info) };
+			info.fMask = SEE_MASK_FLAG_NO_UI;
+			info.lpVerb = L"open";
+			info.lpFile = text.c_str();
+			info.lpDirectory = g.path.empty() ? nullptr : g.path.c_str();
+			info.nShow = SW_SHOWNORMAL;
+			if (ShellExecuteExW(&info))
+			{
+				SetStatus(L"已启动：" + text);
+				g.address = DisplayPath(g.path);
+				g.addressCaret = (int)g.address.size();
+				if (g.hwnd) InvalidateAll();
+				return;
+			}
+		}
+		SetStatus(L"找不到该位置：" + text, true);
+		g.address = DisplayPath(g.path);
+		g.addressCaret = (int)g.address.size();
 	}
 	else
 	{

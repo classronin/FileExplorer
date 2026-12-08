@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cwctype>
+#include <vector>
 
 // 一个条目"在新标签里"会落在哪个目录：目录=它自己；文件=它所在目录。
 // 返回 false 表示算不出来（路径不合法）。
@@ -287,4 +288,107 @@ void RemoveOpenWithApp(int appIndex)
 	if (appIndex < 0 || appIndex >= (int)g.openWith.size()) return;
 	g.openWith.erase(g.openWith.begin() + appIndex);
 	SaveConfig();
+}
+
+// ---- 终端（第 184 条）----
+// 三个 shell 都按名字在 PATH 里找：SearchPathW 依次查当前目录、系统目录、PATH，
+// 和"命令行里敲 cmd / powershell / pwsh"是同一套解析。找不到就明确报名字，不猜路径。
+const wchar_t* TerminalExeName(int kind)
+{
+	if (kind == 1) return L"powershell.exe";
+	if (kind == 2) return L"pwsh.exe";
+	return L"cmd.exe";
+}
+
+const wchar_t* TerminalLabel(int kind)
+{
+	if (kind == 1) return L"PowerShell";
+	if (kind == 2) return L"pwsh";
+	return L"cmd";
+}
+
+static bool FindOnPathImpl(const wchar_t* exe, std::wstring& full)
+{
+	full.clear();
+	std::vector<wchar_t> buffer(32768, L'\0');
+	DWORD n = SearchPathW(nullptr, exe, L".exe", (DWORD)buffer.size(), buffer.data(), nullptr);
+	if (n == 0 || n >= buffer.size()) return false;
+	full.assign(buffer.data(), n);
+	return true;
+}
+
+bool ResolveOnPath(const wchar_t* exe, std::wstring& full)
+{
+	return FindOnPathImpl(exe, full);
+}
+
+// 在终端里执行一行命令（`uv python list`、`git status` 这种），窗口留着看输出（第 186 条）。
+bool RunInConsole(const std::wstring& commandLine, const std::wstring& workDir)
+{
+	std::wstring cmdExe;
+	if (commandLine.empty() || !FindOnPathImpl(L"cmd.exe", cmdExe)) return false;
+	// /k：执行完不关窗口，输出留在屏幕上——这正是"弹出终端处理"要的样子。
+	std::wstring line = L"\"" + cmdExe + L"\" /k " + commandLine;
+	STARTUPINFOW startup{ sizeof(startup) };
+	startup.dwFlags = STARTF_FORCEOFFFEEDBACK;
+	PROCESS_INFORMATION info{};
+	if (!CreateProcessW(cmdExe.c_str(), &line[0], nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE, nullptr,
+		workDir.empty() ? nullptr : workDir.c_str(), &startup, &info))
+	{
+		return false;
+	}
+	CloseHandle(info.hThread);
+	CloseHandle(info.hProcess);
+	return true;
+}
+
+void OpenTerminal(int kind)
+{
+	if (kind < 0 || kind > 2) kind = 0;
+	std::wstring exe;
+	if (!FindOnPathImpl(TerminalExeName(kind), exe))
+	{
+		SetStatus(std::wstring(L"PATH 里找不到 ") + TerminalExeName(kind), true);
+		return;
+	}
+
+	// 工作目录 = 视图现在这一层。驱动器页 / 虚拟目录没有真实目录，退回用户主目录。
+	std::wstring workDir = g.path;
+	if (workDir.empty() || IsDrivesPath(workDir) || !IsDirectory(workDir))
+	{
+		wchar_t profile[MAX_PATH] = {};
+		DWORD n = GetEnvironmentVariableW(L"USERPROFILE", profile, MAX_PATH);
+		workDir.assign(n > 0 && n < MAX_PATH ? profile : L"", n > 0 && n < MAX_PATH ? n : 0);
+	}
+
+	std::wstring args;
+	if (kind == 0)
+	{
+		// cmd 不把 UNC 当当前目录（会自己退到 C:\Windows），pushd 会给它临时映射一个盘；
+		// 普通盘符路径 pushd 同样照做，不会多出窗口。
+		args = L" /k pushd \"" + workDir + L"\"";
+	}
+	else
+	{
+		// PowerShell / pwsh：不传 -Command 就是交互式会话；工作目录靠 lpCurrentDirectory 继承。
+		// -NoExit 只是防"带了初始化脚本就退"的情况，代价为零。
+		args = L" -NoExit";
+	}
+
+	std::wstring command = L"\"" + exe + L"\"" + args;
+	STARTUPINFOW startup{ sizeof(startup) };
+	// 和 RunZipGui 一样关掉"启动反馈"光标（第 161 条）。
+	startup.dwFlags = STARTF_FORCEOFFFEEDBACK;
+	PROCESS_INFORMATION info{};
+	if (CreateProcessW(exe.c_str(), &command[0], nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE, nullptr,
+		workDir.empty() ? nullptr : workDir.c_str(), &startup, &info))
+	{
+		CloseHandle(info.hThread);
+		CloseHandle(info.hProcess);
+		SetStatus(std::wstring(L"已打开终端：") + TerminalLabel(kind));
+	}
+	else
+	{
+		SetStatus(std::wstring(L"启动终端失败：") + TerminalExeName(kind), true);
+	}
 }

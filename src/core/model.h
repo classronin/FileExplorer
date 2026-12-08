@@ -163,6 +163,10 @@ enum Command
 	CmdArchiveOpen,
 	CmdArchiveExtract,
 	CmdArchiveAdd,
+	// 工具栏"终端 v"下拉的三条（第 184/186 条）：选中即设为默认并立刻开一个终端。
+	CmdTerminalCmd,
+	CmdTerminalPowerShell,
+	CmdTerminalPwsh,
 };
 
 struct Entry
@@ -318,6 +322,9 @@ struct App
 
 	bool dark = false;
 	int themeMode = 2;
+	// 工具栏"终端"按钮默认开的 shell（第 184 条）：0 = cmd，1 = PowerShell，2 = pwsh。
+	// 三个都按名字在 PATH 里找，不认死路径。
+	int terminalKind = 0;
 	std::wstring face = L"微软雅黑";
 	int pt = 10;
 	int view = ViewList;
